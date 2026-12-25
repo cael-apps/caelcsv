@@ -1,0 +1,339 @@
+use cael_core::util::{canonical_local_path, contains_bidi_control, strip_bidi_controls};
+use cael_shell::csp::{build_csp, generate_nonce, safe_json_for_script_tag, CspOptions};
+use caelcsv::config::CaelCsvConfig;
+use caelcsv::engine::{CsvDocument, CsvError, InferredType, LineEndingStyle, QueryParams};
+use caelcsv::export::{export_filtered_csv, format_safe_csv_row, neutralize_formula_cell};
+use caelcsv::html::build_index_html_with_css;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
+use tempfile::TempDir;
+
+fn fixture_path(rel: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join("generated")
+        .join(rel)
+}
+
+#[test]
+fn test_fixture_large_500k_index_slice_sort_filter_profile() {
+    let path = fixture_path("large-500k.csv");
+    assert!(path.exists(), "missing fixture: {}", path.display());
+
+    let doc = CsvDocument::open(&path, None, true).expect("open large-500k.csv");
+    assert_eq!(doc.delimiter, b',');
+    assert_eq!(doc.data_row_count(), 500_000);
+    assert_eq!(doc.col_count, 7);
+    assert_eq!(
+        doc.headers,
+        vec!["id", "region", "category", "status", "amount", "score", "notes"]
+    );
+    assert_eq!(doc.diagnostics.invalid_utf8_bytes_replaced, 0);
+    assert!(!doc.diagnostics.unclosed_quote_recovered);
+    assert_eq!(doc.diagnostics.ragged_row_count, 0);
+
+    let first = doc.row_slice(0, 1).unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0][0], "1");
+
+    let last = doc.row_slice(499_999, 1).unwrap();
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0][0], "500000");
+
+    // Filter on region == "north" (column 1).
+    let cancel = AtomicU64::new(1);
+    let filtered = doc
+        .query(
+            &QueryParams {
+                filter_text: "north".to_string(),
+                filter_column: Some(1),
+                sort_column: Some(4), // amount (numeric)
+                sort_desc: true,
+                case_sensitive: false,
+            },
+            &cancel,
+            1,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(filtered.len() > 50_000 && filtered.len() < 150_000);
+
+    let top_two = doc.read_data_rows_by_indices(&filtered[..2]).unwrap();
+    let a0: f64 = top_two[0][4].parse().unwrap();
+    let a1: f64 = top_two[1][4].parse().unwrap();
+    assert!(a0 >= a1, "expected descending numeric sort: {a0} < {a1}");
+    assert_eq!(top_two[0][1], "north");
+
+    // Profile columns (capped distinct set on `id` and `amount`).
+    let profile = doc.profile_columns(&cancel, 1).unwrap();
+    assert_eq!(profile.row_count, 500_000);
+    assert_eq!(profile.columns.len(), 7);
+    assert!(!profile.profile_truncated);
+    assert_eq!(profile.columns[0].inferred_type, InferredType::Integer);
+    assert!(profile.columns[0].is_capped);
+    assert_eq!(profile.columns[0].min, Some(1.0));
+    assert_eq!(profile.columns[0].max, Some(500_000.0));
+    assert_eq!(profile.columns[1].inferred_type, InferredType::Text);
+    assert!(!profile.columns[1].is_capped);
+    assert_eq!(profile.columns[1].distinct_count, 5);
+    assert_eq!(profile.columns[4].inferred_type, InferredType::Float);
+}
+
+#[test]
+fn test_fixture_formula_injection_displayed_literally_and_neutralized() {
+    let path = fixture_path("hostile/formula-injection.csv");
+    let doc = CsvDocument::open(&path, None, true).expect("open formula-injection.csv");
+    let rows = doc.row_slice(0, doc.data_row_count()).unwrap();
+    assert_eq!(rows.len(), 7);
+
+    // Every formula-active payload (rows 0..6: =, +, -, @, \t=, \r=) must be neutralized.
+    for row in &rows[..6] {
+        let payload = &row[1];
+        let neutralized = neutralize_formula_cell(payload);
+        assert!(
+            neutralized.starts_with('\''),
+            "payload not neutralized: {payload:?} -> {neutralized:?}"
+        );
+        assert_eq!(neutralized.as_ref(), format!("'{payload}"));
+        let safe_line = format_safe_csv_row(row);
+        assert!(
+            safe_line.contains("'") && !safe_line.contains(",="),
+            "unsafe csv line: {safe_line}"
+        );
+    }
+
+    // Export and verify every dangerous payload is prefixed with `'`.
+    let tmp = TempDir::new().unwrap();
+    let canon = canonical_local_path(tmp.path()).unwrap();
+    let out = canon.join("safe-export.csv");
+    let written = export_filtered_csv(&doc, None, &out, Some(&canon), 1024 * 1024).unwrap();
+    let exported_doc = CsvDocument::open(&written, None, true).unwrap();
+    let exported_rows = exported_doc
+        .row_slice(0, exported_doc.data_row_count())
+        .unwrap();
+    assert_eq!(exported_rows.len(), 7);
+    for (i, erow) in exported_rows.iter().enumerate().take(6) {
+        assert!(
+            erow[1].starts_with('\''),
+            "exported row {i} payload not prefixed: {:?}",
+            erow[1]
+        );
+    }
+    // Row 7 already starts with single quote `'=1+1`, kept verbatim.
+    assert_eq!(exported_rows[6][1], "'=1+1");
+}
+
+#[test]
+fn test_fixture_bidi_and_xss_neutralization() {
+    let path = fixture_path("hostile/bidi-and-xss.csv");
+    let doc = CsvDocument::open(&path, None, true).expect("open bidi-and-xss.csv");
+    assert!(doc.diagnostics.had_bidi_controls);
+
+    let summary = doc.summary();
+    assert!(!contains_bidi_control(&summary.display_name));
+    assert!(!contains_bidi_control(&summary.display_path));
+
+    let rows = doc.row_slice(0, doc.data_row_count()).unwrap();
+    assert_eq!(rows.len(), 5);
+    assert!(contains_bidi_control(&rows[0][2]));
+    assert!(!contains_bidi_control(&strip_bidi_controls(&rows[0][2])));
+    assert_eq!(rows[2][2], "</script><script>alert(1)</script>");
+    assert_eq!(rows[3][2], "<img src=x onerror=alert(1)>");
+    assert_eq!(rows[4][2], "日本語 éüñ 🚀");
+
+    // Verify rendered HTML & boot JSON contain zero raw </script> or <img onerror> breakout.
+    let nonce = generate_nonce();
+    let csp = build_csp(&CspOptions {
+        nonce: &nonce,
+        app_origin: "http://caelcsv.localhost",
+        ..Default::default()
+    });
+    let boot = serde_json::json!({
+        "summary": summary,
+        "sampleRows": rows,
+        "safeTitle": strip_bidi_controls(&rows[0][2]),
+    });
+    let safe_json = safe_json_for_script_tag(&boot);
+    assert!(!safe_json.contains("</script>"));
+    assert!(!safe_json.contains("<img"));
+
+    let html = build_index_html_with_css(
+        &nonce,
+        &csp,
+        r#"lang="en" data-theme="dark""#,
+        "html{} /* </style><script>alert(1)</script> */",
+        "",
+        &boot,
+    );
+    assert!(!html.contains("<img src=x onerror=alert(1)>"));
+    // Both <style> blocks stay intact (no unescaped </style breakout).
+    assert_eq!(html.to_ascii_lowercase().matches("</style").count(), 2);
+    let after_theme_style = html.split("</style>").nth(1).unwrap();
+    assert!(!after_theme_style.contains("<script>alert(1)</script>"));
+    let after_head = html.split("</head>").nth(1).unwrap();
+    assert!(!after_head.contains("<script>alert(1)</script>"));
+    assert!(html.contains(&format!("script-src 'nonce-{nonce}';")));
+}
+
+#[test]
+fn test_fixture_crlf_bom_quotes_and_ragged_rows() {
+    let path = fixture_path("hostile/crlf-bom-quotes.csv");
+    let doc = CsvDocument::open(&path, None, true).expect("open crlf-bom-quotes.csv");
+    assert!(doc.diagnostics.has_bom);
+    assert_eq!(doc.diagnostics.line_ending, LineEndingStyle::CrLf);
+    assert!(!doc.diagnostics.unclosed_quote_recovered);
+    assert_eq!(doc.diagnostics.ragged_row_count, 2);
+    assert_eq!(doc.headers[0], "id");
+    assert!(!doc.headers[0].starts_with('\u{FEFF}'));
+    assert_eq!(doc.col_count, 6); // expanded for row 3's 6 columns (id + 5 quoted)
+
+    let rows = doc.row_slice(0, doc.data_row_count()).unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0][1], "Quoted, comma");
+    assert_eq!(rows[0][2], "Line one\r\nLine two with \"escaped\" quotes");
+    assert_eq!(rows[0][3], "ok");
+    assert_eq!(rows[1].len(), 2);
+    assert_eq!(rows[1][1], "Short ragged row");
+    assert_eq!(rows[2].len(), 6);
+    assert_eq!(rows[2][5], "extra_col");
+    assert_eq!(rows[3][1], "Trailing spaces   ");
+    assert_eq!(rows[3][2], "\"Leading quote\"");
+}
+
+#[test]
+fn test_fixture_malformed_invalid_utf8_recovers() {
+    let path = fixture_path("hostile/malformed-invalid-utf8.csv");
+    let doc = CsvDocument::open(&path, None, true).expect("open malformed-invalid-utf8.csv");
+    assert!(doc.diagnostics.invalid_utf8_bytes_replaced >= 2);
+    assert!(doc.diagnostics.unclosed_quote_recovered);
+
+    let rows = doc.row_slice(0, doc.data_row_count()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][0], "1");
+    assert_eq!(rows[0][1], "ok");
+    assert!(rows[0][2].contains('\u{FFFD}'));
+    assert!(rows[0][2].contains("unclosed"));
+}
+
+#[test]
+fn test_security_unc_device_ads_rejection_and_atomic_export_confinement() {
+    for bad in [
+        r"\\server\share\table.csv",
+        r"//server/share/table.csv",
+        r"\\?\GLOBALROOT\Device\Mup\a.csv",
+        r"\\.\PhysicalDrive0",
+        "table.csv:secret",
+    ] {
+        assert!(
+            matches!(
+                CsvDocument::open(Path::new(bad), None, true),
+                Err(CsvError::Blocked(_))
+            ),
+            "expected Blocked for {bad}"
+        );
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let canon = canonical_local_path(tmp.path()).unwrap();
+    let src = canon.join("source.csv");
+    std::fs::write(&src, "a,b\n1,2\n").unwrap();
+    let doc = CsvDocument::open(&src, None, true).unwrap();
+
+    let outside = canon.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    assert!(export_filtered_csv(
+        &doc,
+        None,
+        &canon.join("out.csv"),
+        Some(&outside),
+        1024 * 1024
+    )
+    .is_err());
+    assert!(export_filtered_csv(
+        &doc,
+        None,
+        Path::new(r"\\server\share\out.csv"),
+        None,
+        1024 * 1024
+    )
+    .is_err());
+}
+
+#[test]
+fn test_app_css_zero_hardcoded_hex_colors() {
+    let css = include_str!("../assets/app.css");
+    let mut no_comments = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        no_comments.push_str(&rest[..start]);
+        if let Some(end) = rest[start + 2..].find("*/") {
+            rest = &rest[start + 2 + end + 2..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    no_comments.push_str(rest);
+
+    let bytes = no_comments.as_bytes();
+    let mut brace_depth = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => {
+                brace_depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                brace_depth = brace_depth.saturating_sub(1);
+                i += 1;
+            }
+            b'#' if brace_depth > 0 => {
+                let mut hex_len = 0usize;
+                while i + 1 + hex_len < bytes.len() && bytes[i + 1 + hex_len].is_ascii_hexdigit() {
+                    hex_len += 1;
+                }
+                let next_is_ident = i + 1 + hex_len < bytes.len()
+                    && (bytes[i + 1 + hex_len].is_ascii_alphanumeric()
+                        || bytes[i + 1 + hex_len] == b'-'
+                        || bytes[i + 1 + hex_len] == b'_');
+                if (3..=8).contains(&hex_len) && !next_is_ident {
+                    let slice_before = &no_comments[..i];
+                    let last_delim = slice_before.rfind(['{', ';', '}']).unwrap_or(0);
+                    if slice_before[last_delim..].contains(':') {
+                        panic!(
+                            "Hardcoded hex color found in app.css: {}",
+                            &no_comments[i..i + 1 + hex_len]
+                        );
+                    }
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+}
+
+#[test]
+fn test_csp_nonce_uniqueness_and_config_clamping() {
+    let n1 = generate_nonce();
+    let n2 = generate_nonce();
+    assert_ne!(n1, n2);
+    assert!(n1.len() >= 20);
+    let csp = build_csp(&CspOptions {
+        nonce: &n1,
+        app_origin: "http://caelcsv.localhost",
+        ..Default::default()
+    });
+    assert!(csp.contains(&format!("script-src 'nonce-{n1}';")));
+    assert!(csp.contains("default-src 'none';"));
+
+    let mut cfg = CaelCsvConfig {
+        zoom_percent: 5,
+        color_theme: "   ".to_string(),
+        ..Default::default()
+    };
+    cael_shell::config_store::ClampableConfig::clamp(&mut cfg);
+    assert_eq!(cfg.zoom_percent, 50);
+    assert_eq!(cfg.color_theme, "default");
+}

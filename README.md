@@ -2,36 +2,46 @@
 
 **A fast, single-binary offline CSV & TSV table viewer and analyzer for Windows and Linux written in Rust.**
 
-> **Status:** Wave 0 repository preparation (baseline metadata, icon assets, CI checks, and deterministic synthetic/hostile fixture generators). The Rust application implementation is scheduled for Wave 1.
-
-Open `.csv` and `.tsv` files directly from your file manager with responsive virtualized table rendering, column profiling, filtering, and safe untrusted-input handling—without Electron or Node.js runtime overhead.
+Open `.csv` and `.tsv` files directly from your file manager with responsive virtualized table rendering, numeric-aware sorting and filtering, column profiling, and formula-safe copy/export—without Electron or Node.js runtime overhead.
 
 ## Highlights
 
-- **Single Portable Binary (Planned):** Pure Rust backend built on `cael-kit` (`cael-core`, `cael-shell`, `cael-ui`) using WebView2 on Windows and WebKitGTK 4.1 on Linux.
+- **Single Portable Binary:** Pure Rust backend built on `cael-kit` (`cael-core`, `cael-shell`, `cael-ui`) using WebView2 on Windows and WebKitGTK 4.1 on Linux.
 - **100% Offline & Zero Telemetry:** Operates entirely offline with no analytics, crash reporters, or background network requests.
-- **Large-File & Hostile-Input Ready:** Designed and tested against 500,000-row datasets, ragged rows, multiline quoted fields, CRLF/BOM encodings, invalid UTF-8 sequences, formula injection payloads, and Unicode BiDi spoofing.
-- **Accessible & Themeable Chrome:** Built on the CaelApps 12-theme pack (WCAG 2.1 AA contrast), keyboard-first navigation, Command Palette (`Ctrl+K`), and Windows Forced Colors support.
+- **Streaming Byte-Offset Indexer:** Handles 500,000+ row datasets smoothly with compact `Vec<u64>` logical row offsets, background sorting/filtering with monotonic `query_id` cancellation, and capped column profiling.
+- **Hostile-Input Hardened:** Gracefully recovers from ragged rows, multiline quoted fields, doubled quotes, CRLF/BOM encodings, invalid UTF-8 sequences, formula injection payloads, and Unicode BiDi spoofing.
+- **Accessible & Themeable Chrome:** Built on the CaelApps 12-theme pack (WCAG 2.1 AA contrast), semantic sortable table headers, keyboard-first navigation, Command Palette (`Ctrl+K`), opt-in RAM metrics, and Windows Forced Colors support.
 
 ## Security Model
 
 CaelCsv treats every opened CSV/TSV file as untrusted input:
 
-1. **Formula Injection Neutralization:** Spreadsheet-active prefixes (`=`, `+`, `-`, `@`, and leading tab/CR prefixes such as `\t=1`) are displayed as literal text and neutralized on export/copy so opening untrusted tables never triggers downstream spreadsheet formula execution.
-2. **Strict CSP & DOM Isolation:** Every render uses a fresh 128-bit cryptographic CSP nonce (`default-src 'none'; script-src 'nonce-<nonce>'; connect-src 'none'; frame-src 'none'; object-src 'none'`), and cell text is strictly escaped against HTML/script breakout (`</script><script>`) and Unicode BiDi control spoofing (`U+202E`, `U+2066`–`U+2069`).
-3. **UNC & Device Path Blocking:** UNC network shares (`\\server\share\...`, `//server/share/...`), NTFS alternate data streams, and raw device paths (`\\?\GLOBALROOT\...`, `\\.\...`) are rejected before filesystem canonicalization.
-4. **Malformed Encoding & Size Guards:** Unclosed quotes, ragged column counts, and invalid UTF-8 byte sequences are handled gracefully without crashing or panicking, with bounded reads and atomic same-directory writes.
+1. **Formula Injection Neutralization:** Spreadsheet-active prefixes (`=`, `+`, `-`, `@`, and leading whitespace/tab/CR/LF prefixes such as `\t=1` or `\r=HYPERLINK(...)`) are displayed as literal text and neutralized with a leading `'` on safe copy and CSV export.
+2. **Strict CSP & DOM Isolation:** Every render uses a fresh 128-bit cryptographic CSP nonce (`default-src 'none'; script-src 'nonce-<nonce>'; connect-src 'none'; frame-src 'none'; object-src 'none'`), cell text is rendered via `textContent` (never untrusted HTML), boot JSON escapes script breakouts (`</script><script>`), and Unicode BiDi control characters (`U+202E`, `U+2066`–`U+2069`) are stripped from displayed labels and diagnostics.
+3. **UNC, Symlink & Device Path Blocking:** UNC network shares (`\\server\share\...`, `//server/share/...`), NTFS alternate data streams, disallowed symlinks/reparse points, and raw device paths (`\\?\GLOBALROOT\...`, `\\.\...`) are rejected before filesystem canonicalization or opening.
+4. **Malformed Encoding & Size Guards:** Files are bounded to 256 MB, single fields to 4 MB, and column counts to 4,096; unclosed quotes, ragged column counts, and invalid UTF-8 byte sequences are handled gracefully with explicit status-bar warnings and atomic same-directory exports.
 5. **Owner-Only Single-Instance IPC:** Windows named pipes enforce `PIPE_REJECT_REMOTE_CLIENTS` and the current user's SID; Linux Unix domain sockets are placed under `$XDG_RUNTIME_DIR` with `0600` permissions.
 
 ## Installation & Usage
 
-Once Wave 1 releases are published, prebuilt binaries (`caelcsv-windows-x64.exe`, `caelcsv-linux-x64.tar.gz`, `.deb`, `.rpm`) will be available from [GitHub Releases](https://github.com/cael-apps/caelcsv/releases).
+Prebuilt binaries (`caelcsv-windows-x64.exe`, `caelcsv-linux-x64.tar.gz`, `.deb`, `.rpm`) will be available from [GitHub Releases](https://github.com/cael-apps/caelcsv/releases).
 
 ### Winget (Windows, planned)
 
 ```powershell
 winget install Cael.CaelCsv
 ```
+
+### CLI Options
+
+```powershell
+caelcsv [OPTIONS] [FILE]
+```
+
+- `-h`, `--help` — Show help message and exit
+- `-V`, `--version` — Show version and exit
+- `--new-window` — Launch a new window instead of reusing an existing instance
+- `--register` / `--unregister` — Register or remove per-user `.csv` and `.tsv` file associations
 
 ### Data Locations
 
@@ -44,11 +54,15 @@ winget install Cael.CaelCsv
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+O` | Open CSV/TSV file… |
-| `Ctrl+F` | Find in table |
+| `Ctrl+R` / `F5` | Reload current file |
+| `Ctrl+F` | Toggle filter bar |
 | `Ctrl+K` | Open Command Palette |
 | `Ctrl+,` | Open Preferences… |
-| `Ctrl+Shift+T` | Cycle Theme (`System` / `Light` / `Dark`) |
-| `Esc` | Close modal, palette, or find bar |
+| `Ctrl+Shift+T` | Cycle Theme Mode (`System` / `Light` / `Dark`) |
+| `Ctrl+Shift+P` | Toggle Always on Top |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom table font in / out / reset |
+| `F11` | Toggle Fullscreen |
+| `Esc` | Close modal, palette, or filter bar |
 
 ## Building from Source
 
@@ -57,20 +71,12 @@ winget install Cael.CaelCsv
 - **Windows:** Windows 10/11 (`x64` or `ARM64`), Rust toolchain, Visual Studio 2022 C++ Build Tools (`rc.exe`), and Microsoft Edge WebView2 Runtime.
 - **Linux:** Stable Rust toolchain plus GTK 3, WebKitGTK 4.1, libsoup 3, pkg-config, and Fontconfig (`libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev pkg-config fontconfig` on Debian/Ubuntu).
 
-### Local Setup & Asset Generation
+### Local Setup & Build
 
 ```powershell
 Set-Location C:\path\to\caelcsv
 powershell -ExecutionPolicy Bypass -File scripts\setup-local.ps1
-powershell -ExecutionPolicy Bypass -File scripts\build-icon-source.ps1
-powershell -ExecutionPolicy Bypass -File scripts\generate-icon.ps1 -EmitLinuxPng
 powershell -ExecutionPolicy Bypass -File scripts\generate-fixtures.ps1
-```
-
-When Rust application crates are added in Wave 1:
-
-```powershell
-Set-Location C:\path\to\caelcsv
 cargo test
 cargo build --release
 ```

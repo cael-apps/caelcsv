@@ -1,0 +1,26 @@
+[package]
+name = "caelcsv"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/cael-apps/caelcsv"
+description = "Fast offline CSV & TSV table viewer and analyzer"
+
+[dependencies]
+cael-core = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.1.0" }
+cael-shell = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.1.0" }
+cael-ui = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.1.0" }
+tao = "0.38"
+wry = "0.58"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rfd = "0.18"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true

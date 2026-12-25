@@ -1,0 +1,632 @@
+/* CaelCsv application styles — zero hardcoded hex colors (all tokens from base-tokens.css). */
+
+:root {
+  --csv-row-height: 26px;
+  --csv-header-height: 30px;
+  --csv-col-width: 168px;
+  --csv-rownum-width: 68px;
+  --csv-profile-width: 300px;
+  --csv-font-scale: 1;
+}
+
+.tb-inline-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-left: 2px;
+}
+
+.tb-select {
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tb-select:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.tb-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Filter bar (overrides chrome.css fixed find-bar for docked layout) */
+.csv-filter-bar#find-bar {
+  position: relative;
+  top: auto;
+  right: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--bg-elevated);
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  box-shadow: none;
+  z-index: 40;
+}
+
+.csv-filter-bar #find-input {
+  flex: 1 1 220px;
+  max-width: 420px;
+  min-width: 140px;
+}
+
+.filter-case-label {
+  font-size: 12px;
+  padding: 0 4px;
+  gap: 4px;
+  color: var(--text-muted);
+}
+
+/* Progress bar */
+.progress-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 12px;
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.progress-wrap progress {
+  flex: 0 0 180px;
+  height: 6px;
+  accent-color: var(--accent);
+}
+
+/* Main workspace */
+#workspace {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+/* Empty state */
+.empty-state {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  overflow: auto;
+}
+
+.empty-card {
+  max-width: 520px;
+  width: 100%;
+  text-align: center;
+  padding: 32px 28px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+}
+
+.empty-icon {
+  width: 64px;
+  height: 64px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-lg);
+}
+
+.empty-card h1 {
+  margin: 0 0 8px;
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.empty-subtitle {
+  margin: 0 0 18px;
+  font-size: 13.5px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.empty-hint {
+  margin: 18px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.empty-hint kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--code-font);
+  font-size: 11px;
+}
+
+.recent-files-wrap {
+  margin-top: 20px;
+  text-align: left;
+  border-top: 1px solid var(--border-muted);
+  padding-top: 14px;
+}
+
+.recent-files-wrap h2 {
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.recent-files-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.recent-file-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.recent-file-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-muted);
+}
+
+.recent-file-name {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.recent-file-path {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+/* Table + Profile split shell */
+.table-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.table-region {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.table-viewport {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+  background: var(--bg);
+}
+
+/* Semantic virtualized table */
+.csv-table {
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: calc(12.5px * var(--csv-font-scale));
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  background: var(--bg);
+  width: max-content;
+  min-width: 100%;
+}
+
+.csv-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  height: var(--csv-header-height);
+  padding: 0;
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border-muted);
+  text-align: left;
+  font-weight: 600;
+  width: var(--csv-col-width);
+  min-inline-size: 0;
+  vertical-align: middle;
+}
+
+.csv-table thead th.col-rownum,
+.csv-table tbody td.col-rownum {
+  width: var(--csv-rownum-width);
+  min-width: var(--csv-rownum-width);
+  max-width: var(--csv-rownum-width);
+  text-align: right;
+  color: var(--text-muted);
+  background: var(--bg-toolbar);
+  border-right: 1px solid var(--border);
+  padding: 0 8px;
+  position: sticky;
+  left: 0;
+  z-index: 5;
+  user-select: none;
+}
+
+.csv-table thead th.col-rownum {
+  z-index: 15;
+}
+
+/* Sortable header button per Modern Web Guidance */
+.csv-sort-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-width: 24px;
+  min-height: 24px;
+  height: var(--csv-header-height);
+  padding: 0 8px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-inline-size: 0;
+}
+
+.csv-sort-btn:hover {
+  background: var(--bg-hover);
+}
+
+.csv-sort-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.csv-th-label {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.csv-sort-glyph {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1;
+}
+
+.csv-sort-glyph::after {
+  content: "↕";
+  opacity: 0.45;
+}
+
+th[aria-sort="ascending"] .csv-sort-glyph::after {
+  content: "▲";
+  opacity: 1;
+  color: var(--accent);
+}
+
+th[aria-sort="descending"] .csv-sort-glyph::after {
+  content: "▼";
+  opacity: 1;
+  color: var(--accent);
+}
+
+.csv-table tbody tr.csv-row {
+  height: var(--csv-row-height);
+}
+
+.csv-table tbody tr.csv-row:nth-child(even) td:not(.col-rownum) {
+  background: var(--table-alt);
+}
+
+.csv-table tbody td {
+  height: var(--csv-row-height);
+  line-height: var(--csv-row-height);
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border-muted);
+  border-right: 1px solid var(--border-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-inline-size: 0;
+  max-width: var(--csv-col-width);
+  vertical-align: middle;
+  cursor: cell;
+}
+
+.csv-table tbody td:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.csv-table tbody td.cell-selected {
+  background: var(--bg-active);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.csv-table tbody tr.csv-spacer-row td {
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: default;
+}
+
+.csv-empty-results td {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--text-muted);
+  border: none;
+}
+
+/* Column Profile sidebar */
+.profile-panel {
+  width: var(--csv-profile-width);
+  min-width: 240px;
+  max-width: 420px;
+  border-left: 1px solid var(--border);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.profile-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-toolbar);
+  flex-shrink: 0;
+}
+
+.profile-header h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.profile-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.profile-col-card {
+  padding: 10px;
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.profile-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.profile-col-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-inline-size: 0;
+}
+
+.profile-type-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: var(--bg-toolbar);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.profile-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 10px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.profile-stat-val {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.profile-top-list {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 6px 0 0;
+  border-top: 1px solid var(--border-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.profile-top-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  min-inline-size: 0;
+}
+
+.profile-top-val {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--code-font);
+  min-inline-size: 0;
+}
+
+.profile-top-cnt {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.profile-note {
+  font-size: 11.5px;
+  color: var(--alert-warning);
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--alert-warning) 45%, var(--border));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--alert-warning) 10%, transparent);
+}
+
+/* Selected cell inspector */
+.cell-inspector {
+  border-top: 1px solid var(--border);
+  background: var(--bg-elevated);
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.inspector-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.inspector-coord {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.inspector-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.inspector-actions .about-btn {
+  min-height: 24px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
+.inspector-value {
+  width: 100%;
+  min-height: 36px;
+  max-height: 110px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--code-font);
+  font-size: 12px;
+  line-height: 1.4;
+  resize: vertical;
+}
+
+.inspector-value:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Status bar refinements */
+.sb-file {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.sb-warning {
+  color: var(--alert-warning);
+  font-weight: 600;
+}
+
+/* Forced colors & reduced motion */
+@media (forced-colors: active) {
+  .csv-table thead th,
+  .csv-table tbody td {
+    border-color: ButtonBorder;
+  }
+
+  .csv-table tbody td.cell-selected {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+    forced-color-adjust: auto;
+  }
+
+  th[aria-sort="ascending"] .csv-sort-glyph::after,
+  th[aria-sort="descending"] .csv-sort-glyph::after {
+    color: Highlight;
+  }
+
+  .profile-col-card,
+  .empty-card {
+    border: 2px solid ButtonBorder;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

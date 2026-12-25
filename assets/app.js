@@ -1,0 +1,1340 @@
+(() => {
+  "use strict";
+
+  const CaelUI = window.CaelUI;
+  const BOOT = window.__BOOT__ || {};
+  const ROW_HEIGHT = 26;
+  const MAX_VIRTUAL_HEIGHT = 12_000_000;
+  const OVERSCAN_ROWS = 12;
+  const CHUNK_SIZE = 160;
+  const FILTER_DEBOUNCE_MS = 180;
+
+  const state = {
+    docVersion: 0,
+    queryId: 0,
+    profileId: 0,
+    summary: null,
+    totalView: 0,
+    sortCol: null,
+    sortDesc: false,
+    filterText: "",
+    filterCol: null,
+    caseSensitive: false,
+    cache: new Map(), // view_row -> { num, cells }
+    inFlightStart: -1,
+    inFlightEnd: -1,
+    selectedRow: -1,
+    selectedCol: -1,
+    profileOpen: false,
+    profileLoadedForDoc: -1,
+    filterTimer: 0,
+    scrollRaf: 0,
+    scrollEndTimer: 0,
+    config: Object.assign({}, BOOT.config || {}),
+    themes: Array.isArray(BOOT.themes) ? BOOT.themes : [],
+    recentFiles: Array.isArray(BOOT.recentFiles) ? BOOT.recentFiles : [],
+    isRegistered: Boolean(BOOT.isRegistered),
+  };
+
+  function el(id) {
+    return document.getElementById(id);
+  }
+
+  function ipcSend(action, payload) {
+    if (window.ipc && typeof window.ipc.postMessage === "function") {
+      window.ipc.postMessage(JSON.stringify(Object.assign({ action }, payload || {})));
+    }
+  }
+
+  function formatNumber(n) {
+    const v = Number(n);
+    if (!Number.isFinite(v)) return "0";
+    return v.toLocaleString();
+  }
+
+  function formatBytes(bytes) {
+    const b = Number(bytes) || 0;
+    if (b < 1024) return `${b} B`;
+    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+    if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+
+  function setBusy(busy, label) {
+    const wrap = el("progress-wrap");
+    const txt = el("progress-label");
+    if (!wrap) return;
+    if (busy) {
+      if (txt) txt.textContent = label || "Working…";
+      wrap.classList.remove("hidden");
+    } else {
+      wrap.classList.add("hidden");
+    }
+  }
+
+  function applyConfigVisuals(cfg) {
+    const root = document.documentElement;
+    if (cfg.effectiveTheme) {
+      root.setAttribute("data-theme", String(cfg.effectiveTheme));
+    }
+    if (cfg.themeMode) {
+      root.setAttribute("data-theme-mode", String(cfg.themeMode));
+    }
+    root.setAttribute("data-contrast", cfg.boostContrast ? "high" : "standard");
+    root.setAttribute("data-backdrop-blur", cfg.backdropBlur ? "on" : "off");
+    const zoom = Math.max(50, Math.min(250, Math.trunc(Number(cfg.zoomPercent) || 100)));
+    root.style.setProperty("--csv-font-scale", String(zoom / 100));
+    if (typeof cfg.themeCss === "string") {
+      const styleEl = el("cael-theme-css");
+      if (styleEl) styleEl.textContent = cfg.themeCss;
+    }
+    const ramEl = el("sb-ram");
+    if (ramEl && !cfg.showMemoryMetrics) {
+      ramEl.classList.add("hidden");
+    }
+  }
+
+  function renderRecentFiles() {
+    const wrap = el("recent-files-wrap");
+    const list = el("recent-files-list");
+    if (!wrap || !list) return;
+    list.textContent = "";
+    if (!state.recentFiles || state.recentFiles.length === 0) {
+      wrap.classList.add("hidden");
+      return;
+    }
+    wrap.classList.remove("hidden");
+    state.recentFiles.forEach((item) => {
+      const li = document.createElement("li");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "recent-file-btn";
+      const display = String(item.displayPath || item.path || "");
+      const parts = display.split(/[\\/]/);
+      const baseName = parts[parts.length - 1] || display;
+
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "recent-file-name";
+      nameSpan.textContent = baseName;
+
+      const pathSpan = document.createElement("span");
+      pathSpan.className = "recent-file-path";
+      pathSpan.textContent = display;
+
+      btn.appendChild(nameSpan);
+      btn.appendChild(pathSpan);
+      btn.addEventListener("click", () => {
+        ipcSend("open_path", { path: String(item.path || "") });
+      });
+      li.appendChild(btn);
+      list.appendChild(li);
+    });
+  }
+
+  function updateToolbarEnabled(hasDoc) {
+    [
+      "btn-reload",
+      "sel-delimiter",
+      "btn-header-toggle",
+      "btn-profile-toggle",
+      "btn-export",
+    ].forEach((id) => {
+      const node = el(id);
+      if (node) node.disabled = !hasDoc;
+    });
+  }
+
+  function updateStatusBar() {
+    const sum = state.summary;
+    const sbFile = el("sb-file");
+    const sbRows = el("sb-rows");
+    const sbCols = el("sb-cols");
+    const sbDelim = el("sb-delim");
+    const sbEnc = el("sb-encoding");
+    const sbWarn = el("sb-warnings");
+    const sbWarnSep = el("sb-warn-sep");
+    const filterCount = el("find-count");
+
+    if (!sum) {
+      if (sbFile) sbFile.textContent = "Ready";
+      if (sbRows) sbRows.textContent = "0 rows";
+      if (sbCols) sbCols.textContent = "0 cols";
+      if (sbDelim) sbDelim.textContent = "";
+      if (sbEnc) sbEnc.textContent = "";
+      if (sbWarn) sbWarn.classList.add("hidden");
+      if (sbWarnSep) sbWarnSep.classList.add("hidden");
+      if (filterCount) filterCount.textContent = "0 / 0";
+      return;
+    }
+
+    if (sbFile) {
+      sbFile.textContent = sum.display_name || sum.file_name || "table.csv";
+      sbFile.title = sum.display_path || sum.path || "";
+    }
+
+    const total = sum.data_row_count || 0;
+    if (state.totalView !== total) {
+      if (sbRows) {
+        sbRows.textContent = `${formatNumber(state.totalView)} / ${formatNumber(total)} rows`;
+      }
+    } else if (sbRows) {
+      sbRows.textContent = `${formatNumber(total)} rows`;
+    }
+    if (filterCount) {
+      filterCount.textContent = `${formatNumber(state.totalView)} / ${formatNumber(total)}`;
+    }
+    if (sbCols) sbCols.textContent = `${formatNumber(sum.col_count || 0)} cols`;
+    if (sbDelim) sbDelim.textContent = sum.delimiter_label || "";
+
+    const diag = sum.diagnostics || {};
+    const encParts = [];
+    if (diag.has_bom) encParts.push("UTF-8 BOM");
+    else encParts.push("UTF-8");
+    if (diag.line_ending && diag.line_ending !== "none") {
+      encParts.push(String(diag.line_ending).toUpperCase());
+    }
+    if (sbEnc) sbEnc.textContent = encParts.join(" · ");
+
+    const warnings = [];
+    if (diag.invalid_utf8_bytes_replaced > 0) {
+      warnings.push(`${diag.invalid_utf8_bytes_replaced} invalid UTF-8`);
+    }
+    if (diag.unclosed_quote_recovered) {
+      warnings.push("unclosed quote");
+    }
+    if (diag.ragged_row_count > 0) {
+      warnings.push(`${formatNumber(diag.ragged_row_count)} ragged`);
+    }
+    if (diag.had_bidi_controls) {
+      warnings.push("BiDi chars");
+    }
+    if (diag.column_limit_hit) {
+      warnings.push("col limit hit");
+    }
+    if (diag.field_truncated) {
+      warnings.push("field truncated");
+    }
+
+    if (sbWarn && sbWarnSep) {
+      if (warnings.length > 0) {
+        sbWarn.textContent = `⚠ ${warnings.join(", ")}`;
+        sbWarn.classList.remove("hidden");
+        sbWarnSep.classList.remove("hidden");
+      } else {
+        sbWarn.textContent = "";
+        sbWarn.classList.add("hidden");
+        sbWarnSep.classList.add("hidden");
+      }
+    }
+  }
+
+  function populateFilterColumns() {
+    const sel = el("filter-col");
+    if (!sel || !state.summary) return;
+    const prev = sel.value;
+    sel.textContent = "";
+    const allOpt = document.createElement("option");
+    allOpt.value = "all";
+    allOpt.textContent = "All columns";
+    sel.appendChild(allOpt);
+
+    const headers = state.summary.display_headers || state.summary.headers || [];
+    headers.forEach((h, idx) => {
+      const opt = document.createElement("option");
+      opt.value = String(idx);
+      opt.textContent = `${idx + 1}: ${String(h || `Column ${idx + 1}`)}`;
+      sel.appendChild(opt);
+    });
+
+    if (prev !== "all" && Number(prev) < headers.length) {
+      sel.value = prev;
+    } else {
+      sel.value = "all";
+      state.filterCol = null;
+    }
+  }
+
+  function renderTableHeader() {
+    const thead = el("table-head");
+    const caption = el("table-caption");
+    if (!thead || !state.summary) return;
+    if (caption) {
+      caption.textContent = `${state.summary.display_name || "CSV table"} — ${formatNumber(state.totalView)} rows, ${formatNumber(state.summary.col_count || 0)} columns`;
+    }
+
+    thead.textContent = "";
+    const tr = document.createElement("tr");
+
+    const rnTh = document.createElement("th");
+    rnTh.scope = "col";
+    rnTh.className = "col-rownum";
+    rnTh.textContent = "#";
+    tr.appendChild(rnTh);
+
+    const headers = state.summary.display_headers || state.summary.headers || [];
+    const colCount = state.summary.col_count || headers.length;
+    for (let c = 0; c < colCount; c++) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      if (state.sortCol === c) {
+        th.setAttribute("aria-sort", state.sortDesc ? "descending" : "ascending");
+      }
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "csv-sort-btn";
+      btn.setAttribute("aria-description", "Sortable");
+
+      const labelText = String(headers[c] || `Column ${c + 1}`);
+      const labelSpan = document.createElement("span");
+      labelSpan.className = "csv-th-label";
+      labelSpan.textContent = labelText;
+      btn.title = labelText;
+
+      const glyph = document.createElement("span");
+      glyph.className = "csv-sort-glyph";
+      glyph.setAttribute("aria-hidden", "true");
+
+      btn.appendChild(labelSpan);
+      btn.appendChild(glyph);
+
+      const colIdx = c;
+      btn.addEventListener("click", () => {
+        toggleSort(colIdx, labelText);
+      });
+
+      th.appendChild(btn);
+      tr.appendChild(th);
+    }
+
+    thead.appendChild(tr);
+  }
+
+  function toggleSort(colIdx, labelText) {
+    if (!state.summary) return;
+    if (state.sortCol === colIdx) {
+      if (!state.sortDesc) {
+        state.sortDesc = true;
+      } else {
+        state.sortCol = null;
+        state.sortDesc = false;
+      }
+    } else {
+      state.sortCol = colIdx;
+      state.sortDesc = false;
+    }
+    renderTableHeader();
+    if (state.sortCol === null) {
+      CaelUI.announce(`Cleared sort on ${labelText}`);
+    } else {
+      CaelUI.announce(
+        `Sorted by ${labelText}, ${state.sortDesc ? "descending" : "ascending"}`,
+      );
+    }
+    runQuery();
+  }
+
+  function runQuery() {
+    if (!state.summary) return;
+    state.queryId += 1;
+    state.cache.clear();
+    state.inFlightStart = -1;
+    state.inFlightEnd = -1;
+    ipcSend("query", {
+      doc_version: state.docVersion,
+      query_id: state.queryId,
+      filter_text: state.filterText,
+      filter_column: state.filterCol,
+      sort_column: state.sortCol,
+      sort_desc: state.sortDesc,
+      case_sensitive: state.caseSensitive,
+    });
+  }
+
+  function getVirtualMetrics() {
+    const total = state.totalView;
+    const rawHeight = total * ROW_HEIGHT;
+    const scale = rawHeight > MAX_VIRTUAL_HEIGHT ? MAX_VIRTUAL_HEIGHT / rawHeight : 1;
+    const virtualHeight = Math.min(rawHeight, MAX_VIRTUAL_HEIGHT);
+    return { total, rawHeight, virtualHeight, scale };
+  }
+
+  function computeVisibleWindow() {
+    const viewport = el("table-viewport");
+    const { total, virtualHeight, scale } = getVirtualMetrics();
+    if (!viewport || total === 0) {
+      return { start: 0, end: 0, topPx: 0, bottomPx: 0 };
+    }
+    const maxScroll = Math.max(0, virtualHeight - viewport.clientHeight);
+    const scrollTop = Math.max(0, Math.min(viewport.scrollTop, maxScroll));
+    const logicalScrollTop = scale > 0 ? scrollTop / scale : 0;
+    const firstVisible = Math.floor(logicalScrollTop / ROW_HEIGHT);
+    const visibleCount = Math.ceil((viewport.clientHeight || 600) / ROW_HEIGHT) + 2;
+    const start = Math.max(0, firstVisible - OVERSCAN_ROWS);
+    const end = Math.min(total, firstVisible + visibleCount + OVERSCAN_ROWS);
+    const renderedPx = (end - start) * ROW_HEIGHT;
+    const topPx = Math.max(0, Math.round(start * ROW_HEIGHT * scale));
+    const bottomPx = Math.max(0, Math.round(virtualHeight - topPx - renderedPx * scale));
+    return { start, end, topPx, bottomPx };
+  }
+
+  function requestMissingRows(start, end) {
+    if (!state.summary || start >= end) return;
+    let firstMiss = -1;
+    let lastMiss = -1;
+    for (let r = start; r < end; r++) {
+      if (!state.cache.has(r)) {
+        if (firstMiss === -1) firstMiss = r;
+        lastMiss = r;
+      }
+    }
+    if (firstMiss === -1) return;
+    const reqStart = Math.max(0, firstMiss - 20);
+    const reqEnd = Math.min(state.totalView, Math.max(lastMiss + 40, reqStart + CHUNK_SIZE));
+    if (reqStart >= state.inFlightStart && reqEnd <= state.inFlightEnd) {
+      return;
+    }
+    state.inFlightStart = reqStart;
+    state.inFlightEnd = reqEnd;
+    ipcSend("request_rows", {
+      doc_version: state.docVersion,
+      query_id: state.queryId,
+      start: reqStart,
+      count: reqEnd - reqStart,
+    });
+  }
+
+  function updateCellInspector() {
+    const coordEl = el("inspector-coord");
+    const valEl = el("inspector-value");
+    const btnSafe = el("btn-copy-cell-safe");
+    const btnRaw = el("btn-copy-cell-raw");
+    const btnRow = el("btn-copy-row-safe");
+
+    if (!state.summary || state.selectedRow < 0 || state.selectedCol < 0) {
+      if (coordEl) coordEl.textContent = "No cell selected";
+      if (valEl) valEl.value = "";
+      if (btnSafe) btnSafe.disabled = true;
+      if (btnRaw) btnRaw.disabled = true;
+      if (btnRow) btnRow.disabled = true;
+      return;
+    }
+
+    const rowEntry = state.cache.get(state.selectedRow);
+    const headers = state.summary.display_headers || state.summary.headers || [];
+    const colName = String(headers[state.selectedCol] || `Column ${state.selectedCol + 1}`);
+    const rowNum = rowEntry ? rowEntry.num : state.selectedRow + 1;
+    const cellVal =
+      rowEntry && Array.isArray(rowEntry.cells)
+        ? String(rowEntry.cells[state.selectedCol] ?? "")
+        : "";
+
+    if (coordEl) coordEl.textContent = `Row ${formatNumber(rowNum)} · ${colName}`;
+    if (valEl) valEl.value = cellVal;
+    if (btnSafe) btnSafe.disabled = false;
+    if (btnRaw) btnRaw.disabled = false;
+    if (btnRow) btnRow.disabled = false;
+  }
+
+  function renderVisibleRows() {
+    const tbody = el("table-body");
+    if (!tbody || !state.summary) return;
+
+    const colCount = Math.max(1, state.summary.col_count || 1);
+    const totalCols = colCount + 1;
+    const { start, end, topPx, bottomPx } = computeVisibleWindow();
+
+    requestMissingRows(start, end);
+
+    const frag = document.createDocumentFragment();
+    if (state.totalView === 0) {
+      const emptyTr = document.createElement("tr");
+      emptyTr.className = "csv-empty-results";
+      const emptyTd = document.createElement("td");
+      emptyTd.colSpan = totalCols;
+      emptyTd.textContent = state.filterText
+        ? "No rows match the current filter."
+        : "This file contains no data rows.";
+      emptyTr.appendChild(emptyTd);
+      frag.appendChild(emptyTr);
+      tbody.textContent = "";
+      tbody.appendChild(frag);
+      return;
+    }
+
+    if (topPx > 0) {
+      const topTr = document.createElement("tr");
+      topTr.className = "csv-spacer-row";
+      topTr.setAttribute("aria-hidden", "true");
+      const topTd = document.createElement("td");
+      topTd.colSpan = totalCols;
+      topTd.style.height = `${topPx}px`;
+      topTr.appendChild(topTd);
+      frag.appendChild(topTr);
+    }
+
+    for (let v = start; v < end; v++) {
+      const entry = state.cache.get(v);
+      const tr = document.createElement("tr");
+      tr.className = "csv-row";
+      tr.setAttribute("data-view-row", String(v));
+
+      const rnTd = document.createElement("td");
+      rnTd.className = "col-rownum";
+      rnTd.textContent = entry ? formatNumber(entry.num) : "…";
+      tr.appendChild(rnTd);
+
+      const cells = entry ? entry.cells : [];
+      for (let c = 0; c < colCount; c++) {
+        const td = document.createElement("td");
+        const val = entry ? String(cells[c] ?? "") : "";
+        td.textContent = val;
+        td.tabIndex = -1;
+        if (val) td.title = val;
+        if (v === state.selectedRow && c === state.selectedCol) {
+          td.classList.add("cell-selected");
+        }
+        const rowIdx = v;
+        const colIdx = c;
+        td.addEventListener("click", () => {
+          selectCell(rowIdx, colIdx, td);
+        });
+        tr.appendChild(td);
+      }
+
+      frag.appendChild(tr);
+    }
+
+    if (bottomPx > 0) {
+      const botTr = document.createElement("tr");
+      botTr.className = "csv-spacer-row";
+      botTr.setAttribute("aria-hidden", "true");
+      const botTd = document.createElement("td");
+      botTd.colSpan = totalCols;
+      botTd.style.height = `${bottomPx}px`;
+      botTr.appendChild(botTd);
+      frag.appendChild(botTr);
+    }
+
+    tbody.textContent = "";
+    tbody.appendChild(frag);
+  }
+
+  function selectCell(viewRow, colIdx, tdEl) {
+    const prev = document.querySelector(".csv-table tbody td.cell-selected");
+    if (prev) prev.classList.remove("cell-selected");
+    state.selectedRow = viewRow;
+    state.selectedCol = colIdx;
+    if (tdEl) {
+      tdEl.classList.add("cell-selected");
+      tdEl.focus({ preventScroll: true });
+    }
+    updateCellInspector();
+  }
+
+  function renderProfile(profile) {
+    const body = el("profile-body");
+    if (!body) return;
+    body.textContent = "";
+
+    if (!profile || !Array.isArray(profile.columns) || profile.columns.length === 0) {
+      const p = document.createElement("p");
+      p.className = "prefs-desc";
+      p.textContent = "No columns to profile.";
+      body.appendChild(p);
+      return;
+    }
+
+    if (profile.profile_truncated) {
+      const note = document.createElement("div");
+      note.className = "profile-note";
+      note.textContent = `Showing first ${profile.columns.length} of ${profile.col_count} columns.`;
+      body.appendChild(note);
+    }
+
+    profile.columns.forEach((col) => {
+      const card = document.createElement("article");
+      card.className = "profile-col-card";
+
+      const head = document.createElement("div");
+      head.className = "profile-col-head";
+
+      const name = document.createElement("span");
+      name.className = "profile-col-name";
+      name.textContent = col.name || `Column ${col.index + 1}`;
+      name.title = name.textContent;
+
+      const badge = document.createElement("span");
+      badge.className = "profile-type-badge";
+      badge.textContent = String(col.inferred_type || "Empty");
+
+      head.appendChild(name);
+      head.appendChild(badge);
+      card.appendChild(head);
+
+      const grid = document.createElement("div");
+      grid.className = "profile-stats-grid";
+      const distinctText = col.is_capped
+        ? `${formatNumber(col.distinct_count)}+ (cap)`
+        : formatNumber(col.distinct_count);
+      const stats = [
+        ["Non-empty", formatNumber(col.non_empty)],
+        ["Empty", formatNumber(col.null_count)],
+        ["Distinct", distinctText],
+      ];
+      if (col.min !== null && col.min !== undefined) {
+        stats.push(["Min", String(col.min)]);
+        stats.push(["Max", String(col.max)]);
+        stats.push(["Mean", Number(col.mean).toFixed(2)]);
+      }
+      stats.forEach(([label, val]) => {
+        const div = document.createElement("div");
+        const k = document.createElement("span");
+        k.textContent = `${label}: `;
+        const v = document.createElement("span");
+        v.className = "profile-stat-val";
+        v.textContent = val;
+        div.appendChild(k);
+        div.appendChild(v);
+        grid.appendChild(div);
+      });
+      card.appendChild(grid);
+
+      if (Array.isArray(col.top_values) && col.top_values.length > 0) {
+        const ul = document.createElement("ul");
+        ul.className = "profile-top-list";
+        col.top_values.forEach((tv) => {
+          const li = document.createElement("li");
+          li.className = "profile-top-item";
+          const valSpan = document.createElement("span");
+          valSpan.className = "profile-top-val";
+          valSpan.textContent = tv.value === "" ? "(empty)" : tv.value;
+          valSpan.title = valSpan.textContent;
+          const cntSpan = document.createElement("span");
+          cntSpan.className = "profile-top-cnt";
+          cntSpan.textContent = formatNumber(tv.count);
+          li.appendChild(valSpan);
+          li.appendChild(cntSpan);
+          ul.appendChild(li);
+        });
+        card.appendChild(ul);
+      }
+
+      body.appendChild(card);
+    });
+  }
+
+  function toggleProfilePanel(forceOpen) {
+    const panel = el("profile-panel");
+    const btn = el("btn-profile-toggle");
+    if (!panel || !state.summary) return;
+    const next = typeof forceOpen === "boolean" ? forceOpen : !state.profileOpen;
+    state.profileOpen = next;
+    panel.classList.toggle("hidden", !next);
+    if (btn) {
+      btn.classList.toggle("active", next);
+      btn.classList.toggle("cael-active", next);
+      btn.setAttribute("aria-expanded", next ? "true" : "false");
+    }
+    if (next && state.profileLoadedForDoc !== state.docVersion) {
+      state.profileId += 1;
+      const body = el("profile-body");
+      if (body) {
+        body.textContent = "Computing column profiles…";
+      }
+      ipcSend("request_profile", {
+        doc_version: state.docVersion,
+        profile_id: state.profileId,
+      });
+    }
+  }
+
+  function toggleFilterBar(forceOpen) {
+    const bar = el("find-bar");
+    const btn = el("btn-filter-toggle");
+    if (!bar) return;
+    const isHidden = bar.classList.contains("hidden");
+    const next = typeof forceOpen === "boolean" ? forceOpen : isHidden;
+    bar.classList.toggle("hidden", !next);
+    if (btn) {
+      btn.classList.toggle("active", next);
+      btn.classList.toggle("cael-active", next);
+      btn.setAttribute("aria-expanded", next ? "true" : "false");
+    }
+    if (next) {
+      el("find-input")?.focus();
+      el("find-input")?.select();
+    }
+  }
+
+  function copyToClipboard(text, toastMsg) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(text).then(
+        () => CaelUI.showToast(toastMsg || "Copied."),
+        () => fallbackCopy(text, toastMsg),
+      );
+    } else {
+      fallbackCopy(text, toastMsg);
+    }
+  }
+
+  function fallbackCopy(text, toastMsg) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand("copy");
+      CaelUI.showToast(toastMsg || "Copied.");
+    } catch (_err) {
+      CaelUI.showToast("Copy failed.");
+    }
+    ta.remove();
+  }
+
+  function openPreferences() {
+    const themeOptionsHtml = state.themes
+      .map((t) => {
+        const sel = t.id === state.config.colorTheme ? " selected" : "";
+        return `<option value="${CaelUI.escapeHtml(t.id)}"${sel}>${CaelUI.escapeHtml(t.name)}</option>`;
+      })
+      .join("");
+
+    CaelUI.openPrefsModal({
+      title: "Preferences",
+      categories: [
+        {
+          id: "appearance",
+          label: "Appearance",
+          html: `
+            <h3 class="prefs-section-title">Theme &amp; Contrast</h3>
+            <div class="prefs-row">
+              <div class="prefs-row-label">Theme mode</div>
+              <div class="seg-group three" role="group" aria-label="Theme mode">
+                <button class="seg-btn${state.config.themeMode === "system" ? " active cael-active" : ""}" data-pref-mode="system" type="button">System</button>
+                <button class="seg-btn${state.config.themeMode === "light" ? " active cael-active" : ""}" data-pref-mode="light" type="button">Light</button>
+                <button class="seg-btn${state.config.themeMode === "dark" ? " active cael-active" : ""}" data-pref-mode="dark" type="button">Dark</button>
+              </div>
+            </div>
+            <div class="prefs-row">
+              <label class="prefs-row-label" for="pref-color-theme">Color theme</label>
+              <select class="pop-select" id="pref-color-theme">${themeOptionsHtml}</select>
+            </div>
+            <div class="prefs-row">
+              <label class="pop-check"><input id="pref-boost-contrast" type="checkbox"${state.config.boostContrast ? " checked" : ""}><span>Boost UI contrast (WCAG 2.1 AA)</span></label>
+              <label class="pop-check"><input id="pref-backdrop-blur" type="checkbox"${state.config.backdropBlur ? " checked" : ""}><span>Modal backdrop blur</span></label>
+              <label class="pop-check"><input id="pref-titlebar-color" type="checkbox"${state.config.matchTitlebarColor ? " checked" : ""}><span>Match window titlebar to theme</span></label>
+            </div>
+            <div class="prefs-row">
+              <div class="prefs-row-label">Table font scale</div>
+              <div class="prefs-actions-row">
+                <button class="about-btn" id="pref-zoom-out" type="button">−</button>
+                <span id="pref-zoom-val" class="sb-mono">${CaelUI.escapeHtml(String(state.config.zoomPercent || 100))}%</span>
+                <button class="about-btn" id="pref-zoom-in" type="button">+</button>
+                <button class="about-btn" id="pref-zoom-reset" type="button">Reset</button>
+              </div>
+            </div>
+          `,
+          onMount: (panel, ctx) => {
+            panel.querySelectorAll("[data-pref-mode]").forEach((btn) => {
+              btn.addEventListener("click", () => {
+                const mode = btn.getAttribute("data-pref-mode");
+                state.config.themeMode = mode;
+                ipcSend("set_config", { key: "themeMode", value: mode });
+                ctx.rerender();
+              });
+            });
+            panel.querySelector("#pref-color-theme")?.addEventListener("change", (e) => {
+              const val = e.target.value;
+              state.config.colorTheme = val;
+              ipcSend("set_config", { key: "colorTheme", value: val });
+            });
+            panel.querySelector("#pref-boost-contrast")?.addEventListener("change", (e) => {
+              state.config.boostContrast = e.target.checked;
+              ipcSend("set_config", { key: "boostContrast", value: e.target.checked });
+            });
+            panel.querySelector("#pref-backdrop-blur")?.addEventListener("change", (e) => {
+              state.config.backdropBlur = e.target.checked;
+              ipcSend("set_config", { key: "backdropBlur", value: e.target.checked });
+            });
+            panel.querySelector("#pref-titlebar-color")?.addEventListener("change", (e) => {
+              state.config.matchTitlebarColor = e.target.checked;
+              ipcSend("set_config", { key: "matchTitlebarColor", value: e.target.checked });
+            });
+            const setZoom = (next) => {
+              const z = Math.max(50, Math.min(250, next));
+              state.config.zoomPercent = z;
+              const lbl = panel.querySelector("#pref-zoom-val");
+              if (lbl) lbl.textContent = `${z}%`;
+              ipcSend("set_config", { key: "zoomPercent", value: z });
+            };
+            panel.querySelector("#pref-zoom-out")?.addEventListener("click", () => {
+              setZoom((state.config.zoomPercent || 100) - 10);
+            });
+            panel.querySelector("#pref-zoom-in")?.addEventListener("click", () => {
+              setZoom((state.config.zoomPercent || 100) + 10);
+            });
+            panel.querySelector("#pref-zoom-reset")?.addEventListener("click", () => {
+              setZoom(100);
+            });
+          },
+        },
+        {
+          id: "behavior",
+          label: "Behavior",
+          html: `
+            <h3 class="prefs-section-title">CSV Defaults</h3>
+            <div class="prefs-row">
+              <label class="pop-check"><input id="pref-header-default" type="checkbox"${state.config.hasHeaderDefault ? " checked" : ""}><span>Treat first row as column headers by default</span></label>
+              <label class="pop-check"><input id="pref-always-on-top" type="checkbox"${state.config.alwaysOnTop ? " checked" : ""}><span>Always on top (Ctrl+Shift+P)</span></label>
+            </div>
+            <div class="prefs-row">
+              <div class="prefs-desc">Open your configuration folder for custom themes or <code>custom.css</code>.</div>
+              <div class="prefs-actions-row">
+                <button class="about-btn" id="pref-open-cfg-dir" type="button">Open Config Folder</button>
+              </div>
+            </div>
+          `,
+          onMount: (panel) => {
+            panel.querySelector("#pref-header-default")?.addEventListener("change", (e) => {
+              state.config.hasHeaderDefault = e.target.checked;
+              ipcSend("set_config", { key: "hasHeaderDefault", value: e.target.checked });
+            });
+            panel.querySelector("#pref-always-on-top")?.addEventListener("change", (e) => {
+              state.config.alwaysOnTop = e.target.checked;
+              ipcSend("set_config", { key: "alwaysOnTop", value: e.target.checked });
+            });
+            panel.querySelector("#pref-open-cfg-dir")?.addEventListener("click", () => {
+              ipcSend("open_config_dir");
+            });
+          },
+        },
+        {
+          id: "performance",
+          label: "Performance",
+          html: `
+            <h3 class="prefs-section-title">Runtime</h3>
+            <div class="prefs-row">
+              <label class="pop-check"><input id="pref-show-ram" type="checkbox"${state.config.showMemoryMetrics ? " checked" : ""}><span>Show RAM usage in status bar (opt-in)</span></label>
+              <label class="pop-check"><input id="pref-gpu-accel" type="checkbox"${state.config.gpuAcceleration ? " checked" : ""}><span>Enable GPU acceleration (applies on restart)</span></label>
+            </div>
+          `,
+          onMount: (panel) => {
+            panel.querySelector("#pref-show-ram")?.addEventListener("change", (e) => {
+              state.config.showMemoryMetrics = e.target.checked;
+              ipcSend("set_config", { key: "showMemoryMetrics", value: e.target.checked });
+            });
+            panel.querySelector("#pref-gpu-accel")?.addEventListener("change", (e) => {
+              state.config.gpuAcceleration = e.target.checked;
+              ipcSend("set_config", { key: "gpuAcceleration", value: e.target.checked });
+            });
+          },
+        },
+        {
+          id: "desktop",
+          label: "Desktop",
+          html: `
+            <h3 class="prefs-section-title">File Associations</h3>
+            <div class="prefs-row">
+              <div class="prefs-desc">Register CaelCsv for <code>.csv</code> and <code>.tsv</code> files (per-user).</div>
+              <div class="prefs-actions-row">
+                <button class="about-btn about-btn-primary" id="pref-reg-assoc" type="button">${state.isRegistered ? "Re-register" : "Register"} Associations</button>
+                <button class="about-btn" id="pref-unreg-assoc" type="button">Unregister</button>
+                <button class="about-btn" id="pref-default-apps" type="button">Default Apps Settings</button>
+              </div>
+            </div>
+          `,
+          onMount: (panel) => {
+            panel.querySelector("#pref-reg-assoc")?.addEventListener("click", () => {
+              ipcSend("register_assoc", { register: true });
+            });
+            panel.querySelector("#pref-unreg-assoc")?.addEventListener("click", () => {
+              ipcSend("register_assoc", { register: false });
+            });
+            panel.querySelector("#pref-default-apps")?.addEventListener("click", () => {
+              ipcSend("open_default_apps");
+            });
+          },
+        },
+      ],
+    });
+  }
+
+  function openAbout() {
+    CaelUI.openAboutModal({
+      name: BOOT.appName || "CaelCsv",
+      version: BOOT.version || "0.1.0",
+      description: BOOT.description || "Fast offline CSV & TSV table viewer and analyzer.",
+      credits: "MIT License. Zero telemetry — 100% offline unless you check for updates.",
+      repoUrl: BOOT.repoUrl || "",
+      licenseUrl: BOOT.licenseUrl || "",
+      iconUrl: BOOT.iconUrl || "/icon-128.png",
+      onCheckUpdates: () => {
+        ipcSend("check_updates");
+      },
+      onOpenUrl: (url) => {
+        ipcSend("open_external", { url });
+      },
+    });
+  }
+
+  function openPalette() {
+    const commands = [
+      {
+        mode: "commands",
+        badge: "Cmd",
+        title: "Open CSV / TSV File…",
+        sub: "Ctrl+O",
+        run: () => ipcSend("open_dialog"),
+      },
+      {
+        mode: "commands",
+        badge: "Cmd",
+        title: "Reload Current File",
+        sub: "Ctrl+R",
+        run: () => {
+          if (state.summary) ipcSend("reload", { doc_version: state.docVersion });
+        },
+      },
+      {
+        mode: "commands",
+        badge: "Cmd",
+        title: "Toggle Filter Bar",
+        sub: "Ctrl+F",
+        run: () => toggleFilterBar(),
+      },
+      {
+        mode: "commands",
+        badge: "Cmd",
+        title: "Toggle Column Profile",
+        sub: "Analyzer",
+        run: () => toggleProfilePanel(),
+      },
+      {
+        mode: "commands",
+        badge: "Cmd",
+        title: "Export Filtered CSV (Formula-Safe)…",
+        sub: "Safe export",
+        run: () => {
+          if (state.summary) {
+            ipcSend("export_csv", {
+              doc_version: state.docVersion,
+              query_id: state.queryId,
+            });
+          }
+        },
+      },
+      {
+        mode: "commands",
+        badge: "Cmd",
+        title: "Cycle Theme Mode (System / Light / Dark)",
+        sub: "Ctrl+Shift+T",
+        run: () => ipcSend("cycle_theme_mode"),
+      },
+      {
+        mode: "commands",
+        badge: "Cmd",
+        title: "Preferences…",
+        sub: "Ctrl+,",
+        run: () => openPreferences(),
+      },
+      {
+        mode: "commands",
+        badge: "Cmd",
+        title: "About CaelCsv",
+        sub: `v${BOOT.version || "0.1.0"}`,
+        run: () => openAbout(),
+      },
+      {
+        mode: "commands",
+        badge: "Cmd",
+        title: "Reveal File in Explorer",
+        sub: "Current file",
+        run: () => {
+          if (state.summary) ipcSend("reveal_file", { doc_version: state.docVersion });
+        },
+      },
+    ];
+
+    state.themes.forEach((t) => {
+      commands.push({
+        mode: "themes",
+        badge: "Theme",
+        title: t.name,
+        sub: t.id === state.config.colorTheme ? "Active" : "",
+        run: () => {
+          state.config.colorTheme = t.id;
+          ipcSend("set_config", { key: "colorTheme", value: t.id });
+        },
+      });
+    });
+
+    CaelUI.openCommandPalette({
+      placeholder: "Type a command or @theme…",
+      hints: [
+        { prefix: ">", label: "commands" },
+        { prefix: "@", label: "themes" },
+      ],
+      getItems: () => commands,
+    });
+  }
+
+  function onHostEvent(name, payload) {
+    const p = payload || {};
+    switch (name) {
+      case "load_started": {
+        setBusy(true, `Indexing ${p.display_name || "file"}…`);
+        break;
+      }
+      case "busy": {
+        setBusy(Boolean(p.busy), p.label);
+        if (!p.busy) {
+          state.inFlightStart = -1;
+          state.inFlightEnd = -1;
+        }
+        break;
+      }
+      case "doc_loaded": {
+        if (typeof p.doc_version === "number" && p.doc_version < state.docVersion) {
+          return;
+        }
+        setBusy(false);
+        state.docVersion = p.doc_version;
+        state.queryId = p.query_id || 0;
+        state.summary = p.summary;
+        state.totalView = p.summary ? p.summary.data_row_count || 0 : 0;
+        state.sortCol = null;
+        state.sortDesc = false;
+        state.cache.clear();
+        state.inFlightStart = -1;
+        state.inFlightEnd = -1;
+        state.selectedRow = -1;
+        state.selectedCol = -1;
+        state.profileLoadedForDoc = -1;
+
+        el("empty-state")?.classList.add("hidden");
+        el("table-shell")?.classList.remove("hidden");
+        el("cell-inspector")?.classList.remove("hidden");
+        updateToolbarEnabled(true);
+
+        const hdrBtn = el("btn-header-toggle");
+        if (hdrBtn && p.summary) {
+          const isHdr = Boolean(p.summary.has_header);
+          hdrBtn.classList.toggle("active", isHdr);
+          hdrBtn.classList.toggle("cael-active", isHdr);
+          hdrBtn.setAttribute("aria-pressed", isHdr ? "true" : "false");
+        }
+
+        const vp = el("table-viewport");
+        if (vp) vp.scrollTop = 0;
+
+        populateFilterColumns();
+        renderTableHeader();
+        updateStatusBar();
+        updateCellInspector();
+        renderVisibleRows();
+
+        if (state.profileOpen) {
+          state.profileId += 1;
+          ipcSend("request_profile", {
+            doc_version: state.docVersion,
+            profile_id: state.profileId,
+          });
+        }
+        break;
+      }
+      case "query_ready": {
+        if (p.doc_version !== state.docVersion || p.query_id !== state.queryId) {
+          return;
+        }
+        setBusy(false);
+        state.totalView = p.filtered_count || 0;
+        state.cache.clear();
+        state.inFlightStart = -1;
+        state.inFlightEnd = -1;
+        state.selectedRow = -1;
+        state.selectedCol = -1;
+        const vp = el("table-viewport");
+        if (vp) vp.scrollTop = 0;
+        updateStatusBar();
+        updateCellInspector();
+        renderTableHeader();
+        renderVisibleRows();
+        break;
+      }
+      case "rows_slice": {
+        if (p.doc_version !== state.docVersion || p.query_id !== state.queryId) {
+          return;
+        }
+        const start = Number(p.start) || 0;
+        const rows = Array.isArray(p.rows) ? p.rows : [];
+        const nums = Array.isArray(p.row_nums) ? p.row_nums : [];
+        for (let i = 0; i < rows.length; i++) {
+          state.cache.set(start + i, {
+            num: nums[i] !== undefined ? nums[i] : start + i + 1,
+            cells: rows[i],
+          });
+        }
+        if (state.cache.size > 4000) {
+          state.cache.clear();
+          for (let i = 0; i < rows.length; i++) {
+            state.cache.set(start + i, {
+              num: nums[i] !== undefined ? nums[i] : start + i + 1,
+              cells: rows[i],
+            });
+          }
+        }
+        state.inFlightStart = -1;
+        state.inFlightEnd = -1;
+        renderVisibleRows();
+        if (state.selectedRow >= start && state.selectedRow < start + rows.length) {
+          updateCellInspector();
+        }
+        break;
+      }
+      case "profile_ready": {
+        if (p.doc_version !== state.docVersion || p.profile_id !== state.profileId) {
+          return;
+        }
+        state.profileLoadedForDoc = state.docVersion;
+        renderProfile(p.profile);
+        break;
+      }
+      case "clipboard_write": {
+        copyToClipboard(String(p.text ?? ""), p.toast || "Copied.");
+        break;
+      }
+      case "config_changed": {
+        state.config = Object.assign(state.config, p);
+        if (Array.isArray(p.themes)) state.themes = p.themes;
+        if (typeof p.isRegistered === "boolean") state.isRegistered = p.isRegistered;
+        applyConfigVisuals(state.config);
+        break;
+      }
+      case "recent_files": {
+        if (Array.isArray(p.files)) {
+          state.recentFiles = p.files;
+          renderRecentFiles();
+        }
+        break;
+      }
+      case "memory_metrics": {
+        const ramEl = el("sb-ram");
+        if (ramEl && state.config.showMemoryMetrics) {
+          ramEl.textContent = `RAM ${formatBytes(p.total_bytes || 0)}`;
+          ramEl.classList.remove("hidden");
+        }
+        break;
+      }
+      case "update_result": {
+        CaelUI.setUpdateResult(p);
+        break;
+      }
+      case "app_dialog": {
+        CaelUI.openAppDialog(p);
+        break;
+      }
+      case "notice": {
+        CaelUI.openAppDialog({
+          id: 0,
+          level: p.level || "info",
+          title: p.title || "Notice",
+          message: p.message || "",
+          detail: p.detail || "",
+        });
+        break;
+      }
+      case "toast": {
+        CaelUI.showToast(p.message || "");
+        break;
+      }
+    }
+  }
+
+  function wireUi() {
+    el("btn-open")?.addEventListener("click", () => ipcSend("open_dialog"));
+    el("btn-empty-open")?.addEventListener("click", () => ipcSend("open_dialog"));
+    el("btn-reload")?.addEventListener("click", () => {
+      if (state.summary) ipcSend("reload", { doc_version: state.docVersion });
+    });
+    el("btn-filter-toggle")?.addEventListener("click", () => toggleFilterBar());
+    el("btn-filter-close")?.addEventListener("click", () => toggleFilterBar(false));
+    el("btn-filter-clear")?.addEventListener("click", () => {
+      const inp = el("find-input");
+      if (inp) inp.value = "";
+      state.filterText = "";
+      runQuery();
+    });
+
+    el("sel-delimiter")?.addEventListener("change", (e) => {
+      if (!state.summary) return;
+      ipcSend("set_delimiter", {
+        doc_version: state.docVersion,
+        delimiter: e.target.value,
+      });
+    });
+
+    el("btn-header-toggle")?.addEventListener("click", () => {
+      if (!state.summary) return;
+      ipcSend("set_has_header", {
+        doc_version: state.docVersion,
+        has_header: !state.summary.has_header,
+      });
+    });
+
+    el("btn-profile-toggle")?.addEventListener("click", () => toggleProfilePanel());
+    el("btn-profile-close")?.addEventListener("click", () => toggleProfilePanel(false));
+
+    el("btn-export")?.addEventListener("click", () => {
+      if (!state.summary) return;
+      ipcSend("export_csv", {
+        doc_version: state.docVersion,
+        query_id: state.queryId,
+      });
+    });
+
+    el("btn-palette")?.addEventListener("click", () => openPalette());
+    el("btn-prefs")?.addEventListener("click", () => openPreferences());
+    el("btn-about")?.addEventListener("click", () => openAbout());
+
+    const scheduleFilter = () => {
+      if (state.filterTimer) clearTimeout(state.filterTimer);
+      state.filterTimer = setTimeout(() => {
+        state.filterTimer = 0;
+        const inp = el("find-input");
+        state.filterText = inp ? inp.value : "";
+        runQuery();
+      }, FILTER_DEBOUNCE_MS);
+    };
+
+    el("find-input")?.addEventListener("input", scheduleFilter);
+    el("filter-col")?.addEventListener("change", (e) => {
+      state.filterCol = e.target.value === "all" ? null : Number(e.target.value);
+      runQuery();
+    });
+    el("filter-case")?.addEventListener("change", (e) => {
+      state.caseSensitive = Boolean(e.target.checked);
+      runQuery();
+    });
+
+    el("btn-copy-cell-safe")?.addEventListener("click", () => {
+      if (state.selectedRow < 0 || state.selectedCol < 0) return;
+      ipcSend("copy_cell", {
+        doc_version: state.docVersion,
+        query_id: state.queryId,
+        view_row: state.selectedRow,
+        col: state.selectedCol,
+        safe: true,
+      });
+    });
+    el("btn-copy-cell-raw")?.addEventListener("click", () => {
+      if (state.selectedRow < 0 || state.selectedCol < 0) return;
+      ipcSend("copy_cell", {
+        doc_version: state.docVersion,
+        query_id: state.queryId,
+        view_row: state.selectedRow,
+        col: state.selectedCol,
+        safe: false,
+      });
+    });
+    el("btn-copy-row-safe")?.addEventListener("click", () => {
+      if (state.selectedRow < 0) return;
+      ipcSend("copy_row", {
+        doc_version: state.docVersion,
+        query_id: state.queryId,
+        view_row: state.selectedRow,
+        safe: true,
+      });
+    });
+
+    // rAF-throttled virtualized scrolling + scrollend (with 100ms WebKitGTK 4.1 fallback)
+    const viewport = el("table-viewport");
+    if (viewport) {
+      const onScrollFrame = () => {
+        state.scrollRaf = 0;
+        renderVisibleRows();
+      };
+      viewport.addEventListener(
+        "scroll",
+        () => {
+          if (!state.scrollRaf) {
+            state.scrollRaf = requestAnimationFrame(onScrollFrame);
+          }
+          if (!("onscrollend" in window)) {
+            if (state.scrollEndTimer) clearTimeout(state.scrollEndTimer);
+            state.scrollEndTimer = setTimeout(() => {
+              state.scrollEndTimer = 0;
+              renderVisibleRows();
+            }, 100);
+          }
+        },
+        { passive: true },
+      );
+      if ("onscrollend" in window) {
+        viewport.addEventListener("scrollend", () => {
+          renderVisibleRows();
+        });
+      }
+    }
+
+    window.addEventListener("resize", () => {
+      if (state.summary) renderVisibleRows();
+    });
+
+    CaelUI.wireGlobalShortcuts({
+      onOpen: () => ipcSend("open_dialog"),
+      onReload: () => {
+        if (state.summary) ipcSend("reload", { doc_version: state.docVersion });
+      },
+      onFind: () => toggleFilterBar(true),
+      onCommandPalette: () => openPalette(),
+      onPreferences: () => openPreferences(),
+      onCycleTheme: () => ipcSend("cycle_theme_mode"),
+      onAlwaysOnTop: () => ipcSend("toggle_always_on_top"),
+      onFullscreen: () => ipcSend("toggle_fullscreen"),
+      onZoomIn: () => {
+        const z = Math.min(250, (state.config.zoomPercent || 100) + 10);
+        state.config.zoomPercent = z;
+        applyConfigVisuals(state.config);
+        ipcSend("set_config", { key: "zoomPercent", value: z });
+      },
+      onZoomOut: () => {
+        const z = Math.max(50, (state.config.zoomPercent || 100) - 10);
+        state.config.zoomPercent = z;
+        applyConfigVisuals(state.config);
+        ipcSend("set_config", { key: "zoomPercent", value: z });
+      },
+      onZoomReset: () => {
+        state.config.zoomPercent = 100;
+        applyConfigVisuals(state.config);
+        ipcSend("set_config", { key: "zoomPercent", value: 100 });
+      },
+      onEscape: () => {
+        const bar = el("find-bar");
+        if (bar && !bar.classList.contains("hidden")) {
+          toggleFilterBar(false);
+          return true;
+        }
+        return false;
+      },
+    });
+  }
+
+  window.__CAEL_CSV_ON__ = onHostEvent;
+  applyConfigVisuals(state.config);
+  renderRecentFiles();
+  wireUi();
+
+  if (BOOT.initialError) {
+    CaelUI.openAppDialog({
+      id: 0,
+      level: "error",
+      title: "Unable to Open File",
+      message: String(BOOT.initialError),
+    });
+  }
+
+  ipcSend("ready");
+})();
