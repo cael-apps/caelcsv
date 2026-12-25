@@ -16,7 +16,7 @@ jobs:
   check-and-test:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Verify Tier 1 baseline files and icon assets
         shell: pwsh
@@ -124,7 +124,7 @@ jobs:
         if: steps.frontend.outputs.has_targets == 'true'
         uses: biomejs/setup-biome@v2
         with:
-          version: "2.6.11"
+          version: "2.6.10"
 
       - name: Lint frontend assets with Biome
         if: steps.frontend.outputs.has_targets == 'true'
@@ -158,7 +158,7 @@ jobs:
   check-and-test-linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Verify Tier 1 baseline files and icon assets
         run: |
@@ -220,7 +220,7 @@ jobs:
   security-audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check for Cargo.lock
         id: lock
