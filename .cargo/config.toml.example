@@ -1,0 +1,11 @@
+# Local Cargo configuration template (optional).
+# Run `powershell -ExecutionPolicy Bypass -File scripts\setup-local.ps1` to generate
+# a gitignored `.cargo/config.toml` that remaps local paths out of binaries.
+#
+# [build]
+# rustflags = [
+#   "--remap-path-prefix=C:\\Users\\YOUR_USER\\.cargo=/cargo",
+#   "--remap-path-prefix=C:\\Users\\YOUR_USER\\.rustup=/rustup",
+#   "--remap-path-prefix=C:\\Users\\YOUR_USER=/user",
+#   "--remap-path-prefix=C:\\path\\to\\caelcsv=/src",
+# ]

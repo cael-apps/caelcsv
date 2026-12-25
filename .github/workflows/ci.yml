@@ -1,0 +1,241 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  schedule:
+    - cron: "0 8 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify Tier 1 baseline files and icon assets
+        shell: pwsh
+        run: |
+          $required = @(
+            "README.md",
+            "CHANGELOG.md",
+            "LICENSE",
+            "SECURITY.md",
+            ".gitignore",
+            ".editorconfig",
+            ".gitattributes",
+            ".cargo/config.toml.example",
+            "scripts/setup-local.ps1",
+            "scripts/generate-icon.ps1",
+            "scripts/build-icon-source.ps1",
+            "scripts/generate-fixtures.ps1",
+            "assets/icon-source.png",
+            "assets/icon.ico",
+            "assets/icon_64.rgba",
+            "assets/icon-512.png",
+            "assets/icon-256.png",
+            "assets/icon-128.png"
+          )
+          foreach ($path in $required) {
+            if (-not (Test-Path $path)) {
+              throw "Missing required baseline file: $path"
+            }
+          }
+          $rgbaLen = (Get-Item "assets/icon_64.rgba").Length
+          if ($rgbaLen -ne 16384) {
+            throw "Expected assets/icon_64.rgba to be 16384 bytes, got $rgbaLen"
+          }
+
+      - name: Generate and verify synthetic CSV fixtures
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts/generate-fixtures.ps1
+          $expectedFixtures = @(
+            "fixtures/generated/large-500k.csv",
+            "fixtures/generated/hostile/crlf-bom-quotes.csv",
+            "fixtures/generated/hostile/formula-injection.csv",
+            "fixtures/generated/hostile/bidi-and-xss.csv",
+            "fixtures/generated/hostile/malformed-invalid-utf8.csv"
+          )
+          foreach ($f in $expectedFixtures) {
+            if (-not (Test-Path $f)) {
+              throw "Missing generated fixture: $f"
+            }
+          }
+          $lineCount = 0
+          $reader = [System.IO.StreamReader]::new((Resolve-Path "fixtures/generated/large-500k.csv").Path)
+          try {
+            while ($null -ne $reader.ReadLine()) {
+              $lineCount++
+            }
+          } finally {
+            $reader.Dispose()
+          }
+          if ($lineCount -ne 500001) {
+            throw "Expected 500001 lines in large-500k.csv, got $lineCount"
+          }
+          $dirty = git status --porcelain
+          if ($dirty) {
+            throw "Generated fixtures should be gitignored; git status not clean: $dirty"
+          }
+
+      - name: Setup MSVC environment
+        if: hashFiles('Cargo.toml') != ''
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install Rust toolchain
+        if: hashFiles('Cargo.toml') != ''
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cargo cache
+        if: hashFiles('Cargo.toml') != ''
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo test
+
+      - name: Check for frontend lint targets
+        id: frontend
+        shell: pwsh
+        run: |
+          $targets = @("assets/*.js", "assets/*.css", "themes/*.css") | Where-Object {
+            (Get-ChildItem -Path $_ -ErrorAction SilentlyContinue).Count -gt 0
+          }
+          $hasTargets = if ($targets.Count -gt 0) { "true" } else { "false" }
+          "has_targets=$hasTargets" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Setup Biome
+        if: steps.frontend.outputs.has_targets == 'true'
+        uses: biomejs/setup-biome@v2
+        with:
+          version: "2.6.11"
+
+      - name: Lint frontend assets with Biome
+        if: steps.frontend.outputs.has_targets == 'true'
+        shell: pwsh
+        run: |
+          $paths = @()
+          foreach ($dir in @("assets", "themes")) {
+            if (Test-Path $dir) {
+              $paths += Get-ChildItem -Path $dir -Include *.js, *.css -File | ForEach-Object { $_.FullName }
+            }
+          }
+          if ($paths.Count -gt 0) {
+            biome lint @paths
+          }
+
+      - name: Validate Winget manifest
+        if: hashFiles('packaging/winget/*.yaml') != ''
+        shell: pwsh
+        run: |
+          $tempManifest = Join-Path $env:RUNNER_TEMP "winget-validate"
+          Copy-Item -Path "packaging/winget" -Destination $tempManifest -Recurse -Force
+          $installerFile = Join-Path $tempManifest "Cael.CaelCsv.installer.yaml"
+          if (Test-Path $installerFile) {
+            $updated = (Get-Content -Raw $installerFile) `
+              -replace "REPLACE_WITH_X64_RELEASE_SHA256", ("0" * 64) `
+              -replace "REPLACE_WITH_ARM64_RELEASE_SHA256", ("1" * 64)
+            Set-Content -Path $installerFile -Value $updated -NoNewline
+          }
+          winget validate --manifest $tempManifest --disable-interactivity
+
+  check-and-test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify Tier 1 baseline files and icon assets
+        run: |
+          set -eu
+          for path in \
+            README.md CHANGELOG.md LICENSE SECURITY.md \
+            .gitignore .editorconfig .gitattributes \
+            .cargo/config.toml.example scripts/setup-local.ps1 \
+            scripts/generate-icon.ps1 scripts/build-icon-source.ps1 \
+            scripts/generate-fixtures.ps1 \
+            assets/icon-source.png assets/icon.ico assets/icon_64.rgba \
+            assets/icon-512.png assets/icon-256.png assets/icon-128.png; do
+            test -f "$path"
+          done
+          rgba_len=$(wc -c < assets/icon_64.rgba | tr -d ' ')
+          test "$rgba_len" -eq 16384
+
+      - name: Check for Cargo.toml
+        id: cargo
+        run: |
+          if [ -f Cargo.toml ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install GTK and WebKitGTK dependencies
+        if: steps.cargo.outputs.exists == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev pkg-config fontconfig
+
+      - name: Install Rust toolchain
+        if: steps.cargo.outputs.exists == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cargo cache
+        if: steps.cargo.outputs.exists == 'true'
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        if: steps.cargo.outputs.exists == 'true'
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        if: steps.cargo.outputs.exists == 'true'
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        if: steps.cargo.outputs.exists == 'true'
+        run: cargo test
+
+      - name: Build release binary
+        if: steps.cargo.outputs.exists == 'true'
+        run: cargo build --release
+
+  security-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check for Cargo.lock
+        id: lock
+        run: |
+          if [ -f Cargo.lock ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Cargo.lock not present yet (Wave 0 baseline); skipping cargo audit until Rust crates are added."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install cargo-audit
+        if: steps.lock.outputs.exists == 'true'
+        uses: taiki-e/install-action@cargo-audit
+
+      - name: Run RustSec audit
+        if: steps.lock.outputs.exists == 'true'
+        run: cargo audit

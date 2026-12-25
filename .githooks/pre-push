@@ -1,0 +1,10 @@
+#!/usr/bin/env sh
+set -eu
+
+if [ -f Cargo.toml ]; then
+  echo "[pre-push] Running clippy..."
+  cargo clippy --all-targets -- -D warnings
+
+  echo "[pre-push] Running tests..."
+  cargo test
+fi

@@ -1,0 +1,33 @@
+#!/usr/bin/env sh
+set -eu
+
+if [ -f Cargo.toml ]; then
+  echo "[pre-commit] Checking Rust formatting..."
+  cargo fmt --all -- --check
+fi
+
+echo "[pre-commit] Checking staged diff for local paths or private hostnames..."
+added_lines=$(git diff --cached --diff-filter=ACM -U0 -- . ':!.githooks/*' ':!scripts/setup-local.ps1' | grep '^+' | grep -v '^+++' || true)
+if [ -n "$added_lines" ]; then
+  if printf '%s\n' "$added_lines" | grep -qiE '(C:\\Users\\|/Users/|/home/|\.lan\.|[a-z0-9-]+\.local/|[a-z0-9-]+\.internal/)'; then
+    echo "ERROR: Staged diff appears to contain a local user path or private LAN hostname." >&2
+    exit 1
+  fi
+fi
+
+lint_targets=""
+for p in assets/*.js assets/*.css themes; do
+  if [ -e "$p" ]; then
+    lint_targets="$lint_targets $p"
+  fi
+done
+
+if [ -n "$lint_targets" ]; then
+  if command -v biome >/dev/null 2>&1; then
+    echo "[pre-commit] Running Biome lint..."
+    # shellcheck disable=SC2086
+    biome lint $lint_targets
+  else
+    echo "[pre-commit] Note: 'biome' not found on PATH; skipping JS/CSS lint (install standalone CLI: winget install biomejs.biome)."
+  fi
+fi
