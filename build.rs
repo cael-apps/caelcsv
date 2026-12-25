@@ -42,11 +42,11 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "FileDescription", "CaelCsv CSV & TSV Table Viewer"
+            VALUE "FileDescription", "CaelCSV CSV & TSV Table Viewer"
             VALUE "FileVersion", "{pkg_ver}"
             VALUE "InternalName", "caelcsv"
             VALUE "OriginalFilename", "caelcsv.exe"
-            VALUE "ProductName", "CaelCsv"
+            VALUE "ProductName", "CaelCSV"
             VALUE "ProductVersion", "{pkg_ver}"
         END
     END

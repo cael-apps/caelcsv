@@ -1,4 +1,4 @@
-/* CaelCsv application styles — zero hardcoded hex colors (all tokens from base-tokens.css). */
+/* CaelCSV application styles — zero hardcoded hex colors (all tokens from base-tokens.css). */
 
 :root {
   --csv-row-height: 26px;
@@ -7,6 +7,12 @@
   --csv-rownum-width: 68px;
   --csv-profile-width: 300px;
   --csv-font-scale: 1;
+}
+
+.tb-inline-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .tb-inline-label {

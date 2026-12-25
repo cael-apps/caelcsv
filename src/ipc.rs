@@ -74,9 +74,11 @@ pub enum IncomingMessage {
     OpenDefaultApps,
     OpenConfigDir,
     RequestMemoryMetrics,
-    RevealFile {
+    RevealCurrentFile {
         doc_version: u64,
     },
+    ClearRecentFiles,
+    CloseWindow,
     DialogResponse {
         id: u64,
         choice: String,
@@ -169,6 +171,18 @@ mod tests {
         ));
 
         assert!(parse_ipc_message(r#"{"action":"bogus"}"#).is_none());
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"clear_recent_files"}"#),
+            Some(IncomingMessage::ClearRecentFiles)
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"close_window"}"#),
+            Some(IncomingMessage::CloseWindow)
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"reveal_current_file","doc_version":3}"#),
+            Some(IncomingMessage::RevealCurrentFile { doc_version: 3 })
+        ));
 
         let pad = "x".repeat(MAX_IPC_MESSAGE_BYTES);
         let oversized = format!(r#"{{"action":"open_path","path":"{pad}"}}"#);

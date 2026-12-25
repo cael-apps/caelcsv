@@ -1,9 +1,17 @@
 # Changelog
 
-All notable changes to CaelCsv will be documented in this file.
+All notable changes to CaelCSV will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Changed
+- Upgraded `cael-kit` to `v0.2.0` and standardized top toolbar, menu popovers (`File`, `Edit`, `View`, `Commands`, `About`), pushpin Always on Top button, zoom group, theme mode cycle button, and status bar layout (encoding/line endings/delimiter/diagnostics + opt-in RAM on left; row/col counts and file size on right) to match CaelMark.
+- Renamed user-facing display name from `CaelCsv` to `CaelCSV` (`Cael.CaelCSV`), and aligned window title format to `CaelCSV - <filename>` (and `CaelCSV` when empty).
+- Added `clear_recent_files` and `close_window` IPC commands, and validated `reveal_current_file` with `canonical_local_regular_file` before invoking the OS file manager.
+- Scaled table row/header heights proportionally with `zoom_percent` (`50%`–`250%`) and added live 5s polling for opt-in memory metrics.
 
 ## [0.1.0] - 2026-12-25
 

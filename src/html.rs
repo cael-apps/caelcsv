@@ -80,6 +80,7 @@ pub fn build_index_html(params: &HtmlShellParams<'_>) -> String {
         },
         "recentFiles": safe_recent,
         "isRegistered": params.is_registered,
+        "isWindows": cfg!(target_os = "windows"),
         "initialError": params.initial_error.map(strip_bidi_controls),
     });
 
@@ -116,7 +117,7 @@ pub fn build_index_html_with_css(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="{csp}">
-  <title>CaelCsv</title>
+  <title>CaelCSV</title>
   <link rel="stylesheet" href="/cael/base-tokens.css">
   <link rel="stylesheet" href="/cael/chrome.css">
   <link rel="stylesheet" href="/app.css">
@@ -128,31 +129,7 @@ pub fn build_index_html_with_css(
   <div id="app-root">
     {skip_link}
     {sr_announcer}
-    <header id="toolbar" role="toolbar" aria-label="CaelCsv toolbar">
-      <div class="tb-group">
-        <button id="btn-open" class="tb-btn" type="button" title="Open CSV/TSV file (Ctrl+O)" aria-label="Open file">Open…</button>
-        <button id="btn-reload" class="tb-btn" type="button" title="Reload file (Ctrl+R / F5)" aria-label="Reload file" disabled>Reload</button>
-        <span class="tb-sep" aria-hidden="true"></span>
-        <button id="btn-filter-toggle" class="tb-btn" type="button" title="Filter table (Ctrl+F)" aria-label="Toggle filter bar" aria-expanded="false" aria-controls="find-bar">Filter</button>
-        <label class="tb-inline-label" for="sel-delimiter">Delim</label>
-        <select id="sel-delimiter" class="tb-select" title="Delimiter" aria-label="Delimiter" disabled>
-          <option value="auto">Auto</option>
-          <option value=",">Comma (,)</option>
-          <option value="tab">Tab (\t)</option>
-          <option value=";">Semicolon (;)</option>
-          <option value="|">Pipe (|)</option>
-        </select>
-        <button id="btn-header-toggle" class="tb-btn active cael-active" type="button" title="Toggle first row as header" aria-pressed="true" disabled>Header</button>
-      </div>
-      <div class="tb-group">
-        <button id="btn-profile-toggle" class="tb-btn" type="button" title="Toggle Column Profile sidebar" aria-expanded="false" aria-controls="profile-panel" disabled>Profile</button>
-        <button id="btn-export" class="tb-btn" type="button" title="Export filtered CSV (formula-safe)" disabled>Export CSV…</button>
-        <span class="tb-sep" aria-hidden="true"></span>
-        <button id="btn-palette" class="tb-btn" type="button" title="Command Palette (Ctrl+K)" aria-label="Command Palette">Commands</button>
-        <button id="btn-prefs" class="tb-btn" type="button" title="Preferences (Ctrl+,)" aria-label="Preferences">Prefs</button>
-        <button id="btn-about" class="tb-btn" type="button" title="About CaelCsv" aria-label="About CaelCsv">About</button>
-      </div>
-    </header>
+    <header id="toolbar" role="toolbar" aria-label="CaelCSV toolbar"></header>
 
     <div id="find-bar" class="csv-filter-bar hidden" role="search" aria-label="Filter table">
       <label class="sr-only" for="filter-col">Filter column</label>
@@ -179,7 +156,7 @@ pub fn build_index_html_with_css(
       <section id="empty-state" class="empty-state" aria-label="Welcome">
         <div class="empty-card">
           <img class="empty-icon" src="/icon-128.png" alt="">
-          <h1>CaelCsv</h1>
+          <h1>CaelCSV</h1>
           <p class="empty-subtitle">Offline read-only CSV &amp; TSV table viewer and analyzer with formula-safe copy &amp; export.</p>
           <button id="btn-empty-open" class="about-btn about-btn-primary" type="button">Open CSV / TSV File…</button>
           <div id="recent-files-wrap" class="recent-files-wrap hidden">
@@ -223,22 +200,7 @@ pub fn build_index_html_with_css(
       <textarea id="inspector-value" class="inspector-value" readonly spellcheck="false" aria-label="Selected cell full text" placeholder="Select a cell to inspect its full text…"></textarea>
     </section>
 
-    <footer id="status-bar" aria-label="Status bar">
-      <div class="sb-left-zone">
-        <span id="sb-file" class="sb-item sb-file">Ready</span>
-        <span class="sb-sep" aria-hidden="true"></span>
-        <span id="sb-rows" class="sb-item sb-mono">0 rows</span>
-        <span class="sb-sep" aria-hidden="true"></span>
-        <span id="sb-cols" class="sb-item sb-mono">0 cols</span>
-        <span class="sb-sep hidden" id="sb-warn-sep" aria-hidden="true"></span>
-        <span id="sb-warnings" class="sb-item sb-warning hidden"></span>
-      </div>
-      <div class="sb-right-zone">
-        <span id="sb-delim" class="sb-item"></span>
-        <span id="sb-encoding" class="sb-item"></span>
-        <span id="sb-ram" class="sb-item sb-mono hidden"></span>
-      </div>
-    </footer>
+    <footer id="status-bar" class="hidden" aria-label="Status bar"></footer>
 
     {overlays}
   </div>

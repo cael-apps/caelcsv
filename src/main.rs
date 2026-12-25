@@ -73,6 +73,7 @@ enum UserEvent {
         doc_version: u64,
         result: Result<PathBuf, String>,
     },
+    CloseRequested,
 }
 
 struct CliArgs {
@@ -291,9 +292,15 @@ impl AppState {
         let display_name = path
             .file_name()
             .and_then(|s| s.to_str())
-            .map(strip_bidi_controls)
+            .map(|s| {
+                strip_bidi_controls(s)
+                    .chars()
+                    .filter(|c| !c.is_control() && !matches!(*c, '\u{2028}' | '\u{2029}'))
+                    .collect::<String>()
+            })
+            .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "table.csv".to_string());
-        window.set_title(&format!("{display_name} — {}", APP_META.display_name));
+        window.set_title(&format!("{} - {display_name}", APP_META.display_name));
 
         self.emit(
             webview,
@@ -890,12 +897,37 @@ impl AppState {
                     self.emit(webview, "memory_metrics", &json!(m));
                 }
             }
-            IncomingMessage::RevealFile { doc_version } => {
+            IncomingMessage::RevealCurrentFile { doc_version } => {
                 if doc_version == self.doc_version {
                     if let Some(path) = self.current_path.as_deref() {
-                        let _ = windows_assoc::reveal_in_explorer(path);
+                        match canonical_local_regular_file(path) {
+                            Ok(clean_path) => {
+                                let _ = windows_assoc::reveal_in_explorer(&clean_path);
+                            }
+                            Err(err) => {
+                                self.emit_error(
+                                    webview,
+                                    "Cannot Reveal File",
+                                    "The file could not be revealed because it is missing or blocked.",
+                                    Some(&format!("{err:?}")),
+                                );
+                            }
+                        }
                     }
                 }
+            }
+            IncomingMessage::ClearRecentFiles => {
+                self.cfg.recent_files.clear();
+                self.cfg_writer.schedule(|c| c.recent_files.clear());
+                self.emit(webview, "recent_files", &json!({ "files": [] }));
+                self.emit(
+                    webview,
+                    "toast",
+                    &json!({ "message": "Cleared recent files." }),
+                );
+            }
+            IncomingMessage::CloseWindow => {
+                let _ = proxy.send_event(UserEvent::CloseRequested);
             }
             IncomingMessage::DialogResponse { id, choice } => {
                 if let Some(url) =
@@ -984,6 +1016,29 @@ fn serve_protocol_asset(
             .body(std::borrow::Cow::Borrowed(b"Not Found".as_slice()))
             .unwrap(),
     }
+}
+
+fn flush_window_and_config(window: &Window, cfg_writer: &mut DebouncedConfigWriter<CaelCsvConfig>) {
+    let scale = window.scale_factor();
+    let size: LogicalSize<f64> = window.inner_size().to_logical(scale);
+    let maximized = window.is_maximized();
+    let pos = if maximized {
+        None
+    } else {
+        window.outer_position().ok()
+    };
+    let mut geom = WindowGeometry {
+        width: Some(size.width.round() as u32),
+        height: Some(size.height.round() as u32),
+        x: pos.map(|p| p.x),
+        y: pos.map(|p| p.y),
+        maximized,
+    };
+    geom.clamp();
+    cfg_writer.schedule(move |c| {
+        c.window = geom;
+    });
+    cfg_writer.flush();
 }
 
 fn main() {
@@ -1126,26 +1181,7 @@ fn main() {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                let scale = window.scale_factor();
-                let size: LogicalSize<f64> = window.inner_size().to_logical(scale);
-                let maximized = window.is_maximized();
-                let pos = if maximized {
-                    None
-                } else {
-                    window.outer_position().ok()
-                };
-                let mut geom = WindowGeometry {
-                    width: Some(size.width.round() as u32),
-                    height: Some(size.height.round() as u32),
-                    x: pos.map(|p| p.x),
-                    y: pos.map(|p| p.y),
-                    maximized,
-                };
-                geom.clamp();
-                state.cfg_writer.schedule(move |c| {
-                    c.window = geom;
-                });
-                state.cfg_writer.flush();
+                flush_window_and_config(&window, &mut state.cfg_writer);
                 *control_flow = ControlFlow::Exit;
             }
             Event::UserEvent(user_event) => {
@@ -1183,12 +1219,21 @@ fn main() {
                                 state.filtered_indices = None;
                                 state.last_query_id = 0;
                                 state.record_recent(wv, &doc_path);
+                                let delim_override_str = match state.delimiter_override {
+                                    None => "auto",
+                                    Some(b',') => ",",
+                                    Some(b'\t') => "tab",
+                                    Some(b';') => ";",
+                                    Some(b'|') => "|",
+                                    Some(_) => "auto",
+                                };
                                 state.emit(
                                     wv,
                                     "doc_loaded",
                                     &json!({
                                         "doc_version": doc_version,
                                         "query_id": 0,
+                                        "delimiter_override": delim_override_str,
                                         "summary": summary,
                                     }),
                                 );
@@ -1302,6 +1347,10 @@ fn main() {
                                 state.emit_notice(wv, "error", "Export Failed", &msg);
                             }
                         }
+                    }
+                    UserEvent::CloseRequested => {
+                        flush_window_and_config(&window, &mut state.cfg_writer);
+                        *control_flow = ControlFlow::Exit;
                     }
                 }
             }

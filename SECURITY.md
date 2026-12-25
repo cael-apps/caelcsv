@@ -17,7 +17,7 @@ Include a clear description of the issue, reproduction steps (or a sample CSV/TS
 
 ## Security Architecture Summary
 
-CaelCsv treats opened CSV and TSV files as untrusted input:
+CaelCSV treats opened CSV and TSV files as untrusted input:
 - Cell values and headers are strictly escaped against HTML/script breakout (`</script><script>`) and Unicode BiDi spoofing controls (`U+202E`, `U+2066`–`U+2069`).
 - Formula-injection prefixes (`=`, `+`, `-`, `@`, `\t=`, `\r=`) are displayed literally and neutralized on export/copy.
 - Every WebView render uses a strict per-render nonce Content Security Policy (`default-src 'none'; script-src 'nonce-...'; connect-src 'none'; frame-src 'none'; object-src 'none'`).

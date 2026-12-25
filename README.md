@@ -1,4 +1,4 @@
-# CaelCsv
+# CaelCSV
 
 **A fast, single-binary offline CSV & TSV table viewer and analyzer for Windows and Linux written in Rust.**
 
@@ -14,7 +14,7 @@ Open `.csv` and `.tsv` files directly from your file manager with responsive vir
 
 ## Security Model
 
-CaelCsv treats every opened CSV/TSV file as untrusted input:
+CaelCSV treats every opened CSV/TSV file as untrusted input:
 
 1. **Formula Injection Neutralization:** Spreadsheet-active prefixes (`=`, `+`, `-`, `@`, and leading whitespace/tab/CR/LF prefixes such as `\t=1` or `\r=HYPERLINK(...)`) are displayed as literal text and neutralized with a leading `'` on safe copy and CSV export.
 2. **Strict CSP & DOM Isolation:** Every render uses a fresh 128-bit cryptographic CSP nonce (`default-src 'none'; script-src 'nonce-<nonce>'; connect-src 'none'; frame-src 'none'; object-src 'none'`), cell text is rendered via `textContent` (never untrusted HTML), boot JSON escapes script breakouts (`</script><script>`), and Unicode BiDi control characters (`U+202E`, `U+2066`–`U+2069`) are stripped from displayed labels and diagnostics.
@@ -29,7 +29,7 @@ Prebuilt binaries (`caelcsv-windows-x64.exe`, `caelcsv-linux-x64.tar.gz`, `.deb`
 ### Winget (Windows, planned)
 
 ```powershell
-winget install Cael.CaelCsv
+winget install Cael.CaelCSV
 ```
 
 ### CLI Options
@@ -45,9 +45,9 @@ caelcsv [OPTIONS] [FILE]
 
 ### Data Locations
 
-- Settings & recent files: `%APPDATA%\Cael\CaelCsv\config.toml` (Windows) / `~/.config/cael/caelcsv/config.toml` (Linux)
-- Custom themes & CSS overrides: `%APPDATA%\Cael\CaelCsv\themes\*.css` and `custom.css` (Windows) / `~/.config/cael/caelcsv/themes/*.css` and `custom.css` (Linux)
-- WebView profile cache: `%LOCALAPPDATA%\Cael\CaelCsv\WebView2` (Windows) / `~/.local/share/cael/caelcsv/WebKit` (Linux)
+- Settings & recent files: `%APPDATA%\Cael\CaelCSV\config.toml` (Windows) / `~/.config/cael/caelcsv/config.toml` (Linux)
+- Custom themes & CSS overrides: `%APPDATA%\Cael\CaelCSV\themes\*.css` and `custom.css` (Windows) / `~/.config/cael/caelcsv/themes/*.css` and `custom.css` (Linux)
+- WebView profile cache: `%LOCALAPPDATA%\Cael\CaelCSV\WebView2` (Windows) / `~/.local/share/cael/caelcsv/WebKit` (Linux)
 
 ## Keyboard Shortcuts
 
@@ -85,7 +85,7 @@ cargo build --release
 
 This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
 
-- **Zero telemetry:** CaelCsv collects no analytics, usage metrics, crash reports, or personal data. All preferences and recent-file history remain strictly on your device.
+- **Zero telemetry:** CaelCSV collects no analytics, usage metrics, crash reports, or personal data. All preferences and recent-file history remain strictly on your device.
 - **User-initiated network requests only:** Clicking **Check for Updates…** in the **About** dialog sends a single HTTPS request to the GitHub Releases API (`https://api.github.com/repos/cael-apps/caelcsv/releases/latest`) to check the latest tag.
 
 ## Code Signing Policy

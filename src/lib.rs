@@ -1,4 +1,4 @@
-//! CaelCsv core library: streaming CSV/TSV indexer, query engine, column profiler,
+//! CaelCSV core library: streaming CSV/TSV indexer, query engine, column profiler,
 //! formula-safe export, configuration, HTML shell, and IPC protocol types.
 
 pub mod config;
@@ -12,9 +12,9 @@ use cael_core::AppMeta;
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub const APP_META: AppMeta = AppMeta {
-    display_name: "CaelCsv",
+    display_name: "CaelCSV",
     slug: "caelcsv",
-    winget_id: "Cael.CaelCsv",
+    winget_id: "Cael.CaelCSV",
     repo_owner: "cael-apps",
     repo_slug: "caelcsv",
     description: "Fast offline CSV & TSV table viewer and analyzer",
