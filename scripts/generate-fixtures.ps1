@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
-    $OutDir = Join-Path $PSScriptRoot "..\fixtures\generated"
+    $OutDir = [System.IO.Path]::Combine($PSScriptRoot, "..", "fixtures", "generated")
 }
 
 $hostileDir = Join-Path $OutDir "hostile"
