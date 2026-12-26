@@ -102,8 +102,8 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cael-core"
-version = "0.2.1"
-source = "git+https://github.com/cael-apps/cael-kit?tag=v0.2.1#7b3d859abd8cea2ba00807cda85eefbc2a5a3b38"
+version = "0.2.2"
+source = "git+https://github.com/cael-apps/cael-kit?tag=v0.2.2#49982f1cec9987e00f90108a939401a521118494"
 dependencies = [
  "dirs",
  "getrandom",
@@ -116,8 +116,8 @@ dependencies = [
 
 [[package]]
 name = "cael-shell"
-version = "0.2.1"
-source = "git+https://github.com/cael-apps/cael-kit?tag=v0.2.1#7b3d859abd8cea2ba00807cda85eefbc2a5a3b38"
+version = "0.2.2"
+source = "git+https://github.com/cael-apps/cael-kit?tag=v0.2.2#49982f1cec9987e00f90108a939401a521118494"
 dependencies = [
  "base64",
  "cael-core",
@@ -134,8 +134,8 @@ dependencies = [
 
 [[package]]
 name = "cael-ui"
-version = "0.2.1"
-source = "git+https://github.com/cael-apps/cael-kit?tag=v0.2.1#7b3d859abd8cea2ba00807cda85eefbc2a5a3b38"
+version = "0.2.2"
+source = "git+https://github.com/cael-apps/cael-kit?tag=v0.2.2#49982f1cec9987e00f90108a939401a521118494"
 
 [[package]]
 name = "caelcsv"

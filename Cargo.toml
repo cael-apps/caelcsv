@@ -7,9 +7,9 @@ repository = "https://github.com/cael-apps/caelcsv"
 description = "Fast offline CSV & TSV table viewer and analyzer"
 
 [dependencies]
-cael-core = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.2.1" }
-cael-shell = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.2.1" }
-cael-ui = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.2.1" }
+cael-core = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.2.2" }
+cael-shell = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.2.2" }
+cael-ui = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.2.2" }
 tao = "0.38"
 wry = "0.58"
 serde = { version = "1", features = ["derive"] }

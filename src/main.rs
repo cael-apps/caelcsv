@@ -830,13 +830,28 @@ impl AppState {
                 self.emit_config(webview);
             }
             IncomingMessage::CheckUpdates => {
+                use std::sync::atomic::{AtomicBool, Ordering};
+                static UPDATE_CHECK_INFLIGHT: AtomicBool = AtomicBool::new(false);
+                struct Guard;
+                impl Drop for Guard {
+                    fn drop(&mut self) {
+                        UPDATE_CHECK_INFLIGHT.store(false, Ordering::Release);
+                    }
+                }
+                if UPDATE_CHECK_INFLIGHT.swap(true, Ordering::AcqRel) {
+                    return;
+                }
                 let tx = proxy.clone();
-                let _ = std::thread::Builder::new()
+                let spawned = std::thread::Builder::new()
                     .name("caelcsv-updater".to_string())
                     .spawn(move || {
+                        let _guard = Guard;
                         let res = updater::check_for_updates(&APP_META, APP_VERSION);
                         let _ = tx.send_event(UserEvent::UpdateFinished(res));
                     });
+                if spawned.is_err() {
+                    UPDATE_CHECK_INFLIGHT.store(false, Ordering::Release);
+                }
             }
             IncomingMessage::OpenExternal { url } => {
                 let trimmed = url.trim();
