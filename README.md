@@ -81,6 +81,10 @@ cargo test
 cargo build --release
 ```
 
+### Keeping `target/` Tidy
+
+Run `python scripts/tidy_builds.py` after the last commit of a ticket or task to keep only the newest 4 builds and incremental caches per package (`--look` previews, `--test` runs the self-tests). Do not run it while a build is active on Linux.
+
 ## Privacy Policy
 
 This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
