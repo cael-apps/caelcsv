@@ -1,6 +1,6 @@
 # CaelCSV
 
-**A fast, single-binary offline CSV & TSV table viewer and analyzer for Windows and Linux written in Rust.**
+**A fast, single-binary offline CSV, TSV & delimited-table viewer, filterable grid, column profiler, and formula-safe exporter for Windows and Linux written in Rust.**
 
 Open `.csv` and `.tsv` files directly from your file manager with responsive virtualized table rendering, numeric-aware sorting and filtering, column profiling, and formula-safe copy/export—without Electron or Node.js runtime overhead.
 

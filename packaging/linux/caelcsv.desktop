@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CaelCSV
+GenericName=CSV & TSV Table Viewer
+Comment=Fast, offline CSV, TSV & delimited-table viewer, filterable grid, column profiler, and formula-safe exporter
+Exec=/usr/bin/caelcsv %f
+Icon=caelcsv
+Terminal=false
+Categories=Utility;Viewer;
+MimeType=text/csv;text/tab-separated-values;
+StartupNotify=true

@@ -1,0 +1,303 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0) when triggered manually"
+        required: false
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: caelcsv-windows-x64.exe
+          - name: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            artifact: caelcsv-windows-arm64.exe
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup MSVC environment
+        uses: TheMrMilchmann/setup-msvc-dev@v4
+        with:
+          arch: ${{ matrix.name }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-${{ matrix.target }}
+
+      - name: Verify release tag matches Cargo.toml version
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $tagVer = "${{ github.ref_name }}".TrimStart('v', 'V')
+          $cargoToml = Get-Content -Raw Cargo.toml
+          if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+            throw "Could not parse package version from Cargo.toml"
+          }
+          $pkgVer = $Matches[1]
+          if ($tagVer -ne $pkgVer) {
+            throw "Tag version ($tagVer) does not match Cargo.toml version ($pkgVer)"
+          }
+          Write-Host "Verified release tag v$tagVer matches Cargo.toml"
+
+      - name: Generate synthetic test fixtures
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File scripts\generate-fixtures.ps1
+
+      - name: Run tests
+        run: cargo test --target ${{ matrix.target }}
+
+      - name: Build release binary with stripped host paths
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+          $prefixes = @(
+            @{ Path = $cargoHome; Target = "/cargo" },
+            @{ Path = $rustupHome; Target = "/rustup" },
+            @{ Path = $env:USERPROFILE; Target = "/user" },
+            @{ Path = $env:GITHUB_WORKSPACE; Target = "/src" }
+          )
+          $flags = @()
+          foreach ($entry in $prefixes) {
+            if ([string]::IsNullOrWhiteSpace($entry.Path)) { continue }
+            $clean = $entry.Path.TrimEnd('\', '/')
+            $flags += "--remap-path-prefix=$clean=$($entry.Target)"
+            if ($clean.Length -ge 2 -and $clean[1] -eq ':') {
+              $rest = $clean.Substring(1)
+              $flags += "--remap-path-prefix=$($clean.Substring(0, 1).ToLowerInvariant())$rest=$($entry.Target)"
+              $flags += "--remap-path-prefix=$($clean.Substring(0, 1).ToUpperInvariant())$rest=$($entry.Target)"
+            }
+          }
+          $env:RUSTFLAGS = (($flags | Select-Object -Unique) -join " ")
+          cargo build --release --target ${{ matrix.target }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage release artifact, verify privacy, and compute SHA-256
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $exeDest = "dist\${{ matrix.artifact }}"
+          Copy-Item "target\${{ matrix.target }}\release\caelcsv.exe" $exeDest -Force
+
+          $bytes = [System.IO.File]::ReadAllBytes($exeDest)
+          $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
+          $usersDir = "C:" + "\Users\"
+          foreach ($forbidden in @("runneradmin", $usersDir)) {
+            if ($ascii.IndexOf($forbidden, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+              throw "Release binary unexpectedly contains host path string: $forbidden"
+            }
+          }
+
+          $hash = (Get-FileHash -Path $exeDest -Algorithm SHA256).Hash.ToUpperInvariant()
+          "$hash  ${{ matrix.artifact }}" | Out-File -FilePath "$exeDest.sha256" -Encoding ascii
+          Write-Host "SHA256 (${{ matrix.artifact }}): $hash"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/${{ matrix.artifact }}
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.name }}
+          path: dist/*
+
+  build-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: caelcsv-linux-x64.tar.gz
+          - name: arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            artifact: caelcsv-linux-arm64.tar.gz
+    runs-on: ${{ matrix.runner }}
+    container: debian:bookworm
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install build, GTK, and WebKitGTK dependencies
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential ca-certificates curl git binutils xz-utils libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev pkg-config fontconfig
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux packaging tools (x64)
+        if: matrix.name == 'x64'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb,cargo-generate-rpm
+
+      - name: Install Linux packaging tools (arm64)
+        if: matrix.name == 'arm64'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-generate-rpm,cargo-binstall
+
+      - name: Install cargo-deb via cargo-binstall (arm64)
+        if: matrix.name == 'arm64'
+        run: cargo binstall --no-confirm cargo-deb
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: bookworm-${{ matrix.target }}
+
+      - name: Verify release tag matches Cargo.toml version
+        if: github.ref_type == 'tag'
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          TAG_VER="${TAG_VER#V}"
+          PKG_VER="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          if [ "$TAG_VER" != "$PKG_VER" ]; then
+            echo "Tag version ($TAG_VER) does not match Cargo.toml version ($PKG_VER)" >&2
+            exit 1
+          fi
+          echo "Verified release tag v$TAG_VER matches Cargo.toml"
+
+      - name: Run library unit tests
+        run: cargo test --lib --target ${{ matrix.target }}
+
+      - name: Build release binary with stripped host paths
+        run: |
+          CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+          RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
+          export RUSTFLAGS="--remap-path-prefix=${CARGO_HOME_DIR}=/cargo --remap-path-prefix=${RUSTUP_HOME_DIR}=/rustup --remap-path-prefix=${HOME}=/user --remap-path-prefix=/root=/user --remap-path-prefix=/github/home=/user --remap-path-prefix=${GITHUB_WORKSPACE}=/src"
+          cargo build --release --target ${{ matrix.target }}
+
+      - name: Stage release packages, verify privacy, and compute SHA-256
+        run: |
+          BIN="target/${{ matrix.target }}/release/caelcsv"
+          FORBIDDEN_HOME="/h""ome/runner"
+          if strings "$BIN" | grep -Eaiq "${FORBIDDEN_HOME}|/github/workspace|/github/home|runneradmin"; then
+            echo "Release binary unexpectedly contains host path string" >&2
+            exit 1
+          fi
+          mkdir -p dist/pkg
+          cp "$BIN" LICENSE README.md dist/pkg/
+          chmod +x dist/pkg/caelcsv
+          tar -C dist/pkg -czf "dist/${{ matrix.artifact }}" caelcsv LICENSE README.md
+          rm -rf dist/pkg
+
+          cargo deb --no-build --no-strip --target ${{ matrix.target }} -o "dist/caelcsv-linux-${{ matrix.name }}.deb"
+          cargo generate-rpm --target ${{ matrix.target }} -o "dist/caelcsv-linux-${{ matrix.name }}.rpm"
+
+          (
+            cd dist
+            for f in "${{ matrix.artifact }}" "caelcsv-linux-${{ matrix.name }}.deb" "caelcsv-linux-${{ matrix.name }}.rpm"; do
+              sha256sum "$f" > "${f}.sha256"
+              cat "${f}.sha256"
+            done
+          )
+
+      - name: Attest build provenance (.tar.gz)
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/${{ matrix.artifact }}
+
+      - name: Attest build provenance (.deb)
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/caelcsv-linux-${{ matrix.name }}.deb
+
+      - name: Attest build provenance (.rpm)
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/caelcsv-linux-${{ matrix.name }}.rpm
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-linux-${{ matrix.name }}
+          path: dist/*
+
+  release:
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Extract release notes from CHANGELOG.md
+        env:
+          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+        run: |
+          VER="${TAG_NAME#v}"
+          VER="${VER#V}"
+          awk -v ver="$VER" '
+            $0 ~ "^## \\[" ver "\\]" { in_sec=1; next }
+            /^## \[/ && in_sec { exit }
+            in_sec { print }
+          ' CHANGELOG.md > release-notes.md
+          python3 -c '
+          from pathlib import Path
+          p = Path("release-notes.md")
+          text = p.read_text(encoding="utf-8").strip()
+          p.write_text(text + "\n" if text else "", encoding="utf-8")
+          '
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+          name: CaelCSV ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+          draft: ${{ github.ref_type != 'tag' }}
+          body_path: release-notes.md
+          generate_release_notes: true
+          files: |
+            dist/caelcsv-windows-x64.exe
+            dist/caelcsv-windows-x64.exe.sha256
+            dist/caelcsv-windows-arm64.exe
+            dist/caelcsv-windows-arm64.exe.sha256
+            dist/caelcsv-linux-x64.tar.gz
+            dist/caelcsv-linux-x64.tar.gz.sha256
+            dist/caelcsv-linux-x64.deb
+            dist/caelcsv-linux-x64.deb.sha256
+            dist/caelcsv-linux-x64.rpm
+            dist/caelcsv-linux-x64.rpm.sha256
+            dist/caelcsv-linux-arm64.tar.gz
+            dist/caelcsv-linux-arm64.tar.gz.sha256
+            dist/caelcsv-linux-arm64.deb
+            dist/caelcsv-linux-arm64.deb.sha256
+            dist/caelcsv-linux-arm64.rpm
+            dist/caelcsv-linux-arm64.rpm.sha256

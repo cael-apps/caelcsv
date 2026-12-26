@@ -86,7 +86,9 @@ jobs:
 
       - name: Setup MSVC environment
         if: hashFiles('Cargo.toml') != ''
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: TheMrMilchmann/setup-msvc-dev@v4
+        with:
+          arch: x64
 
       - name: Install Rust toolchain
         if: hashFiles('Cargo.toml') != ''

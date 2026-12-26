@@ -30,3 +30,35 @@ opt-level = "s"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[package.metadata.deb]
+maintainer = "vrabant <3385399+vrabant@users.noreply.github.com>"
+copyright = "2026, CaelCSV Contributors"
+license-file = ["LICENSE", "0"]
+extended-description = "Fast, offline CSV, TSV & delimited-table viewer, filterable grid, column profiler, and formula-safe exporter."
+depends = "$auto, fontconfig, xdg-utils"
+section = "utils"
+priority = "optional"
+assets = [
+    ["target/release/caelcsv", "usr/bin/caelcsv", "755"],
+    ["packaging/linux/caelcsv.desktop", "usr/share/applications/caelcsv.desktop", "644"],
+    ["assets/icon-512.png", "usr/share/icons/hicolor/512x512/apps/caelcsv.png", "644"],
+    ["README.md", "usr/share/doc/caelcsv/README.md", "644"],
+]
+
+[package.metadata.generate-rpm]
+auto-req = "no"
+assets = [
+    { source = "target/release/caelcsv", dest = "/usr/bin/caelcsv", mode = "755" },
+    { source = "packaging/linux/caelcsv.desktop", dest = "/usr/share/applications/caelcsv.desktop", mode = "644" },
+    { source = "assets/icon-512.png", dest = "/usr/share/icons/hicolor/512x512/apps/caelcsv.png", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/doc/caelcsv/LICENSE", mode = "644", doc = true },
+    { source = "README.md", dest = "/usr/share/doc/caelcsv/README.md", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+"libgtk-3.so.0()(64bit)" = "*"
+"libwebkit2gtk-4.1.so.0()(64bit)" = "*"
+"libsoup-3.0.so.0()(64bit)" = "*"
+fontconfig = "*"
+xdg-utils = "*"
