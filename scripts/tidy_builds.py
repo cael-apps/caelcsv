@@ -6,8 +6,8 @@
 
 Cargo makes a new folder for a program or a library whenever what it is made from
 has changed, and never removes the old one. After a day of work that is tens of
-gigabytes. This keeps the newest four of each, and of each package's incremental
-cache for building a little at a time.
+gigabytes. This keeps the newest four of each dev artifact and incremental
+cache, and the newest one of each release artifact.
 
 What it clears, Cargo makes again if it is ever needed. It goes only into the
 folders `build` and `incremental` that Cargo fills, including named targets such
@@ -28,6 +28,7 @@ import unittest
 from pathlib import Path
 
 KEEP = 4
+KEEP_RELEASE = 1
 TARGET = Path(__file__).resolve().parent.parent / "target"
 
 
@@ -126,6 +127,7 @@ def tidy(target, only_look=False):
     kept = cleared = 0
     kept_size = cleared_size = 0
     for profile in profile_dirs(target):
+        keep = KEEP_RELEASE if profile.name == "release" else KEEP
         same = {}
         for what, folder in builds(profile):
             size, newest = size_and_time(folder)
@@ -133,7 +135,7 @@ def tidy(target, only_look=False):
         for copies in same.values():
             copies.sort(key=lambda copy: copy[0], reverse=True)
             for place, (_, size, folder) in enumerate(copies):
-                if place >= KEEP and (only_look or remove(folder)):
+                if place >= keep and (only_look or remove(folder)):
                     cleared, cleared_size = cleared + 1, cleared_size + size
                 else:
                     kept, kept_size = kept + 1, kept_size + size
@@ -262,6 +264,23 @@ class _TidyBuildsTests(unittest.TestCase):
                 globals()["remove"] = original_remove
             self.assertEqual((cleared, cleared_size, kept, kept_size), (0, 0, 5, 35))
             self.assertTrue((profile / "build" / "pkg" / "l0").exists())
+
+    def test_release_keeps_only_one_while_debug_keeps_four(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = self._new_target(tmp)
+            for profile in (target / "release", target / "x86_64-pc-windows-gnu" / "release"):
+                for i in range(3):
+                    h = f"r{i}"
+                    _make_artifact(profile / "build" / "app" / h / "out" / f"app-{h}.exe", b"r" * 10, 7000 + i)
+            dbg = target / "debug"
+            for i in range(6):
+                h = f"d{i}"
+                _make_artifact(dbg / "build" / "app" / h / "out" / f"app-{h}.exe", b"d" * 10, 8000 + i)
+            cleared, cleared_size, kept, kept_size = tidy(target, only_look=False)
+            self.assertEqual((cleared, cleared_size, kept, kept_size), (6, 60, 6, 60))
+            for profile in (target / "release", target / "x86_64-pc-windows-gnu" / "release"):
+                self.assertEqual(sorted(p.name for p in (profile / "build" / "app").iterdir()), ["r2"])
+            self.assertEqual(sorted(p.name for p in (dbg / "build" / "app").iterdir()), ["d2", "d3", "d4", "d5"])
 
 
 def run_self_tests():
