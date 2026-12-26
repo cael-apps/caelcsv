@@ -62,7 +62,7 @@ pub fn build_index_html(params: &HtmlShellParams<'_>) -> String {
         "version": params.version,
         "description": APP_META.description,
         "repoUrl": APP_META.repo_url(),
-        "licenseUrl": format!("{}/blob/main/LICENSE", APP_META.repo_url()),
+        "licenseUrl": "https://opensource.org/license/mit",
         "iconUrl": "/icon-128.png",
         "themes": params.themes,
         "config": {

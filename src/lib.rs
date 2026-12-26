@@ -17,7 +17,7 @@ pub const APP_META: AppMeta = AppMeta {
     winget_id: "Cael.CaelCSV",
     repo_owner: "cael-apps",
     repo_slug: "caelcsv",
-    description: "Fast offline CSV & TSV table viewer and analyzer",
+    description: "Fast, offline CSV, TSV & delimited-table viewer, filterable grid, column profiler, and formula-safe exporter.",
     prog_id: "CaelCsv.Document",
     file_type_name: "CSV Document",
     file_extensions: &[".csv", ".tsv"],

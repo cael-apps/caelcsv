@@ -1325,8 +1325,9 @@
     CaelUI.openAboutModal({
       name: BOOT.appName || "CaelCSV",
       version: BOOT.version || "0.1.0",
-      description: BOOT.description || "Fast offline CSV & TSV table viewer and analyzer.",
-      credits: "MIT License. Zero telemetry — 100% offline unless you check for updates.",
+      description:
+        BOOT.description ||
+        "Fast, offline CSV, TSV & delimited-table viewer, filterable grid, column profiler, and formula-safe exporter.",
       repoUrl: BOOT.repoUrl || "",
       licenseUrl: BOOT.licenseUrl || "",
       iconUrl: BOOT.iconUrl || "/icon-128.png",
