@@ -2,6 +2,7 @@
 //! formula-safe export, configuration, HTML shell, and IPC protocol types.
 
 pub mod config;
+pub mod editor;
 pub mod engine;
 pub mod export;
 pub mod html;

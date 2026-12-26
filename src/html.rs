@@ -152,25 +152,30 @@ pub fn build_index_html_with_css(
       <span id="progress-label">Loading…</span>
     </div>
 
+    <div id="conflict-banner" class="conflict-banner hidden" role="alert" aria-live="assertive"></div>
+
     <main id="workspace">
       <section id="empty-state" class="empty-state" aria-label="Welcome">
         <div class="empty-card">
           <img class="empty-icon" src="/icon-128.png" alt="">
           <h1>CaelCSV</h1>
-          <p class="empty-subtitle">Offline read-only CSV &amp; TSV table viewer and analyzer with formula-safe copy &amp; export.</p>
-          <button id="btn-empty-open" class="about-btn about-btn-primary" type="button">Open CSV / TSV File…</button>
+          <p class="empty-subtitle">Fast offline CSV &amp; TSV viewer, profiler, and spreadsheet-lite editor with formula-safe copy &amp; export.</p>
+          <div class="empty-actions">
+            <button id="btn-empty-open" class="about-btn about-btn-primary" type="button">Open CSV / TSV File…</button>
+            <button id="btn-empty-new" class="about-btn" type="button">New Empty CSV</button>
+          </div>
           <div id="recent-files-wrap" class="recent-files-wrap hidden">
             <h2>Recent Files</h2>
             <ul id="recent-files-list" class="recent-files-list"></ul>
           </div>
-          <p class="empty-hint">Shortcuts: <kbd>Ctrl+O</kbd> Open · <kbd>Ctrl+F</kbd> Filter · <kbd>Ctrl+K</kbd> Commands · <kbd>Ctrl+,</kbd> Preferences</p>
+          <p class="empty-hint">Shortcuts: <kbd>Ctrl+N</kbd> New · <kbd>Ctrl+O</kbd> Open · <kbd>Ctrl+S</kbd> Save · <kbd>Ctrl+F</kbd> Filter · <kbd>Ctrl+K</kbd> Commands · <kbd>Ctrl+,</kbd> Preferences</p>
         </div>
       </section>
 
       <div id="table-shell" class="table-shell hidden">
         <div id="table-region" class="table-region" tabindex="-1" aria-label="Table viewer">
           <div id="table-viewport" class="table-viewport">
-            <table id="data-table" class="csv-table">
+            <table id="data-table" class="csv-table" role="grid">
               <caption id="table-caption" class="sr-only">CSV Table</caption>
               <thead id="table-head"></thead>
               <tbody id="table-body"></tbody>
@@ -190,7 +195,10 @@ pub fn build_index_html_with_css(
 
     <section id="cell-inspector" class="cell-inspector hidden" aria-label="Selected cell inspector">
       <div class="inspector-meta">
-        <span id="inspector-coord" class="inspector-coord">No cell selected</span>
+        <div class="inspector-meta-left">
+          <span id="inspector-coord" class="inspector-coord">No cell selected</span>
+          <span id="inspector-formula-badge" class="formula-badge hidden" role="status"></span>
+        </div>
         <div class="inspector-actions">
           <button id="btn-copy-cell-safe" class="about-btn" type="button" title="Copy cell value neutralized against spreadsheet formula injection" disabled>Copy Cell (Safe)</button>
           <button id="btn-copy-cell-raw" class="about-btn" type="button" title="Copy literal unneutralized cell value" disabled>Copy Cell (Raw)</button>

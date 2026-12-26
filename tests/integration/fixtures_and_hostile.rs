@@ -261,7 +261,7 @@ fn test_security_unc_device_ads_rejection_and_atomic_export_confinement() {
 
 #[test]
 fn test_app_css_zero_hardcoded_hex_colors() {
-    let css = include_str!("../assets/app.css");
+    let css = include_str!("../../assets/app.css");
     let mut no_comments = String::with_capacity(css.len());
     let mut rest = css;
     while let Some(start) = rest.find("/*") {

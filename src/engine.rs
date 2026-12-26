@@ -1,4 +1,4 @@
-use cael_core::storage::open_verified_local_file;
+use cael_core::storage::{fingerprint_file, open_verified_local_file, ContentFingerprint};
 use cael_core::util::{
     canonical_local_regular_file, contains_bidi_control, has_ntfs_ads_colon, strip_bidi_controls,
     LocalFileError,
@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_EDITABLE_BYTES: u64 = 25 * 1024 * 1024;
+pub const MAX_EDITABLE_ROWS: usize = 50_000;
 pub const MAX_FIELD_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_ROW_READ_BYTES: usize = MAX_FIELD_BYTES * 8;
 pub const MAX_SLICE_READ_BYTES: usize = MAX_ROW_READ_BYTES;
@@ -21,7 +23,7 @@ pub const DISTINCT_CAP: usize = 10_000;
 const SCAN_BUF_SIZE: usize = 64 * 1024;
 const SAMPLE_BYTES: usize = 64 * 1024;
 const SAMPLE_LINES: usize = 24;
-const CANCEL_CHECK_INTERVAL: usize = 4096;
+pub(crate) const CANCEL_CHECK_INTERVAL: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CsvError {
@@ -113,6 +115,12 @@ pub struct DocumentSummary {
     pub col_count: usize,
     pub data_row_count: usize,
     pub diagnostics: ParseDiagnostics,
+    pub is_untitled: bool,
+    pub editable: bool,
+    pub read_only_reason: Option<String>,
+    pub dirty: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,6 +203,8 @@ pub struct CsvDocument {
     /// Byte start offset for every logical record (including row 0 header when `has_header`).
     pub row_offsets: Vec<u64>,
     pub diagnostics: ParseDiagnostics,
+    pub preferred_save_eol: LineEndingStyle,
+    pub initial_fingerprint: Option<ContentFingerprint>,
     reader: Mutex<std::fs::File>,
 }
 
@@ -705,6 +715,19 @@ impl CsvDocument {
             (false, false, true) => LineEndingStyle::Cr,
             _ => LineEndingStyle::Mixed,
         };
+        let preferred_save_eol = match line_ending {
+            LineEndingStyle::CrLf => LineEndingStyle::CrLf,
+            LineEndingStyle::Mixed if crlf_count >= lf_count && crlf_count > 0 => {
+                LineEndingStyle::CrLf
+            }
+            LineEndingStyle::Cr => LineEndingStyle::Cr,
+            _ => LineEndingStyle::Lf,
+        };
+        let initial_fingerprint = if file_size <= MAX_EDITABLE_BYTES {
+            fingerprint_file(&clean_path, MAX_EDITABLE_BYTES).ok()
+        } else {
+            None
+        };
 
         let mut field_truncated = false;
         for w in row_offsets.windows(2) {
@@ -771,8 +794,37 @@ impl CsvDocument {
             col_count,
             row_offsets,
             diagnostics,
+            preferred_save_eol,
+            initial_fingerprint,
             reader: Mutex::new(file),
         })
+    }
+
+    /// Returns `Some(reason)` when the document must stay in automatic read-only fast mode,
+    /// or `None` when it is safe to materialize into an [`crate::editor::EditableTable`].
+    pub fn read_only_reason(&self) -> Option<String> {
+        if self.file_size > MAX_EDITABLE_BYTES {
+            return Some(format!(
+                "File exceeds {} MB edit limit",
+                MAX_EDITABLE_BYTES / (1024 * 1024)
+            ));
+        }
+        if self.data_row_count() > MAX_EDITABLE_ROWS {
+            return Some(format!("File exceeds {} row edit limit", MAX_EDITABLE_ROWS));
+        }
+        if self.diagnostics.field_truncated {
+            return Some("Oversized row or field was truncated".to_string());
+        }
+        if self.diagnostics.column_limit_hit {
+            return Some("Column limit exceeded".to_string());
+        }
+        if self.diagnostics.unclosed_quote_recovered {
+            return Some("Unclosed quote was recovered during parse".to_string());
+        }
+        if self.diagnostics.invalid_utf8_bytes_replaced > 0 {
+            return Some("File contains invalid UTF-8 bytes".to_string());
+        }
+        None
     }
 
     pub fn data_row_count(&self) -> usize {
@@ -818,6 +870,8 @@ impl CsvDocument {
             .iter()
             .map(|h| strip_bidi_controls(h))
             .collect();
+        let read_only_reason = self.read_only_reason();
+        let editable = read_only_reason.is_none();
         DocumentSummary {
             display_path: strip_bidi_controls(&path_str),
             path: path_str,
@@ -832,6 +886,12 @@ impl CsvDocument {
             col_count: self.col_count,
             data_row_count: self.data_row_count(),
             diagnostics: self.diagnostics.clone(),
+            is_untitled: false,
+            editable,
+            read_only_reason,
+            dirty: false,
+            can_undo: false,
+            can_redo: false,
         }
     }
 
@@ -1044,44 +1104,14 @@ impl CsvDocument {
             if cancel_token.load(Ordering::Relaxed) != query_id {
                 return Err(CsvError::Cancelled);
             }
-            let mut order: Vec<usize> = (0..matched.len()).collect();
-            let desc = params.sort_desc;
-
-            if all_numeric && saw_non_empty_sort {
-                order.sort_unstable_by(|&a, &b| match (sort_nums[a], sort_nums[b]) {
-                    (Some(na), Some(nb)) => {
-                        let cmp = na.total_cmp(&nb);
-                        if desc {
-                            cmp.reverse()
-                        } else {
-                            cmp
-                        }
-                    }
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => std::cmp::Ordering::Equal,
-                });
-            } else {
-                order.sort_unstable_by(|&a, &b| {
-                    let sa = sort_strings[a].as_str();
-                    let sb = sort_strings[b].as_str();
-                    match (sa.is_empty(), sb.is_empty()) {
-                        (false, true) => std::cmp::Ordering::Less,
-                        (true, false) => std::cmp::Ordering::Greater,
-                        (true, true) => std::cmp::Ordering::Equal,
-                        (false, false) => {
-                            let cmp = sa.cmp(sb);
-                            if desc {
-                                cmp.reverse()
-                            } else {
-                                cmp
-                            }
-                        }
-                    }
-                });
-            }
-
-            let sorted: Vec<u32> = order.into_iter().map(|i| matched[i]).collect();
+            let sorted = sort_matched_indices(
+                &matched,
+                &sort_nums,
+                &sort_strings,
+                all_numeric,
+                saw_non_empty_sort,
+                params.sort_desc,
+            );
             return Ok(Some(sorted));
         }
 
@@ -1096,38 +1126,8 @@ impl CsvDocument {
     ) -> Result<TableProfile, CsvError> {
         let profile_cols = self.col_count.min(MAX_PROFILED_COLUMNS);
         let profile_truncated = self.col_count > MAX_PROFILED_COLUMNS;
-
-        struct ColAcc {
-            non_empty: u64,
-            null_count: u64,
-            int_count: u64,
-            float_count: u64,
-            bool_count: u64,
-            text_count: u64,
-            num_count: u64,
-            min: f64,
-            max: f64,
-            mean: f64,
-            freq: HashMap<String, u64>,
-            capped: bool,
-        }
-
-        let mut accs: Vec<ColAcc> = (0..profile_cols)
-            .map(|_| ColAcc {
-                non_empty: 0,
-                null_count: 0,
-                int_count: 0,
-                float_count: 0,
-                bool_count: 0,
-                text_count: 0,
-                num_count: 0,
-                min: f64::INFINITY,
-                max: f64::NEG_INFINITY,
-                mean: 0.0,
-                freq: HashMap::new(),
-                capped: false,
-            })
-            .collect();
+        let mut accs: Vec<ColumnProfileAcc> =
+            (0..profile_cols).map(|_| ColumnProfileAcc::new()).collect();
 
         let total = self.data_row_count();
         if total > 0 && profile_cols > 0 {
@@ -1173,105 +1173,21 @@ impl CsvDocument {
 
                 for (col_idx, acc) in accs.iter_mut().enumerate() {
                     let raw = fields.get(col_idx).map(String::as_str).unwrap_or("");
-                    let trimmed = raw.trim();
-                    if trimmed.is_empty() {
-                        acc.null_count += 1;
-                        continue;
-                    }
-                    acc.non_empty += 1;
-
-                    if is_boolean_str(trimmed) {
-                        acc.bool_count += 1;
-                    } else if trimmed.parse::<i64>().is_ok() {
-                        acc.int_count += 1;
-                        if let Ok(v) = trimmed.parse::<f64>() {
-                            update_numeric_stats(acc, v);
-                        }
-                    } else if let Some(v) = parse_sort_number(trimmed) {
-                        acc.float_count += 1;
-                        update_numeric_stats(acc, v);
-                    } else {
-                        acc.text_count += 1;
-                    }
-
-                    if let Some(cnt) = acc.freq.get_mut(raw) {
-                        *cnt += 1;
-                    } else if acc.freq.len() < DISTINCT_CAP {
-                        acc.freq.insert(raw.to_string(), 1);
-                    } else {
-                        acc.capped = true;
-                    }
+                    acc.observe(raw);
                 }
             }
-        }
-
-        fn update_numeric_stats(acc: &mut ColAcc, v: f64) {
-            acc.num_count += 1;
-            if v < acc.min {
-                acc.min = v;
-            }
-            if v > acc.max {
-                acc.max = v;
-            }
-            let delta = v - acc.mean;
-            acc.mean += delta / (acc.num_count as f64);
         }
 
         let columns = accs
             .into_iter()
             .enumerate()
             .map(|(index, acc)| {
-                let inferred_type = if acc.non_empty == 0 {
-                    InferredType::Empty
-                } else if acc.int_count == acc.non_empty {
-                    InferredType::Integer
-                } else if acc.int_count + acc.float_count == acc.non_empty {
-                    InferredType::Float
-                } else if acc.bool_count == acc.non_empty {
-                    InferredType::Boolean
-                } else if acc.text_count == acc.non_empty {
-                    InferredType::Text
-                } else {
-                    InferredType::Mixed
-                };
-
-                let mut entries: Vec<(String, u64)> = acc.freq.into_iter().collect();
-                entries.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                let distinct_count = entries.len();
-                let top_values = entries
-                    .into_iter()
-                    .take(5)
-                    .map(|(value, count)| ValueFrequency {
-                        value: strip_bidi_controls(&value),
-                        count,
-                    })
-                    .collect();
-
-                let (min, max, mean) = if acc.num_count > 0 {
-                    (Some(acc.min), Some(acc.max), Some(acc.mean))
-                } else {
-                    (None, None, None)
-                };
-
                 let name = self
                     .headers
                     .get(index)
                     .map(|h| strip_bidi_controls(h))
                     .unwrap_or_else(|| format!("Column {}", index + 1));
-
-                ColumnProfile {
-                    index,
-                    name,
-                    inferred_type,
-                    non_empty: acc.non_empty,
-                    null_count: acc.null_count,
-                    distinct_count,
-                    is_capped: acc.capped,
-                    min,
-                    max,
-                    mean,
-                    top_values,
-                }
+                acc.finish(index, name)
             })
             .collect();
 
@@ -1284,16 +1200,191 @@ impl CsvDocument {
     }
 }
 
-fn is_boolean_str(s: &str) -> bool {
+pub(crate) fn sort_matched_indices(
+    matched: &[u32],
+    sort_nums: &[Option<f64>],
+    sort_strings: &[String],
+    all_numeric: bool,
+    saw_non_empty_sort: bool,
+    desc: bool,
+) -> Vec<u32> {
+    let mut order: Vec<usize> = (0..matched.len()).collect();
+    if all_numeric && saw_non_empty_sort {
+        order.sort_unstable_by(|&a, &b| match (sort_nums[a], sort_nums[b]) {
+            (Some(na), Some(nb)) => {
+                let cmp = na.total_cmp(&nb);
+                if desc {
+                    cmp.reverse()
+                } else {
+                    cmp
+                }
+            }
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        });
+    } else {
+        order.sort_unstable_by(|&a, &b| {
+            let sa = sort_strings[a].as_str();
+            let sb = sort_strings[b].as_str();
+            match (sa.is_empty(), sb.is_empty()) {
+                (false, true) => std::cmp::Ordering::Less,
+                (true, false) => std::cmp::Ordering::Greater,
+                (true, true) => std::cmp::Ordering::Equal,
+                (false, false) => {
+                    let cmp = sa.cmp(sb);
+                    if desc {
+                        cmp.reverse()
+                    } else {
+                        cmp
+                    }
+                }
+            }
+        });
+    }
+    order.into_iter().map(|i| matched[i]).collect()
+}
+
+pub(crate) struct ColumnProfileAcc {
+    non_empty: u64,
+    null_count: u64,
+    int_count: u64,
+    float_count: u64,
+    bool_count: u64,
+    text_count: u64,
+    num_count: u64,
+    min: f64,
+    max: f64,
+    mean: f64,
+    freq: HashMap<String, u64>,
+    capped: bool,
+}
+
+impl ColumnProfileAcc {
+    pub(crate) fn new() -> Self {
+        Self {
+            non_empty: 0,
+            null_count: 0,
+            int_count: 0,
+            float_count: 0,
+            bool_count: 0,
+            text_count: 0,
+            num_count: 0,
+            min: f64::INFINITY,
+            max: f64::NEG_INFINITY,
+            mean: 0.0,
+            freq: HashMap::new(),
+            capped: false,
+        }
+    }
+
+    pub(crate) fn observe(&mut self, raw: &str) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            self.null_count += 1;
+            return;
+        }
+        self.non_empty += 1;
+
+        if is_boolean_str(trimmed) {
+            self.bool_count += 1;
+        } else if trimmed.parse::<i64>().is_ok() {
+            self.int_count += 1;
+            if let Ok(v) = trimmed.parse::<f64>() {
+                self.update_numeric(v);
+            }
+        } else if let Some(v) = parse_sort_number(trimmed) {
+            self.float_count += 1;
+            self.update_numeric(v);
+        } else {
+            self.text_count += 1;
+        }
+
+        if let Some(cnt) = self.freq.get_mut(raw) {
+            *cnt += 1;
+        } else if self.freq.len() < DISTINCT_CAP {
+            self.freq.insert(raw.to_string(), 1);
+        } else {
+            self.capped = true;
+        }
+    }
+
+    fn update_numeric(&mut self, v: f64) {
+        self.num_count += 1;
+        if v < self.min {
+            self.min = v;
+        }
+        if v > self.max {
+            self.max = v;
+        }
+        let delta = v - self.mean;
+        self.mean += delta / (self.num_count as f64);
+    }
+
+    pub(crate) fn finish(self, index: usize, name: String) -> ColumnProfile {
+        let inferred_type = if self.non_empty == 0 {
+            InferredType::Empty
+        } else if self.int_count == self.non_empty {
+            InferredType::Integer
+        } else if self.int_count + self.float_count == self.non_empty {
+            InferredType::Float
+        } else if self.bool_count == self.non_empty {
+            InferredType::Boolean
+        } else if self.text_count == self.non_empty {
+            InferredType::Text
+        } else {
+            InferredType::Mixed
+        };
+
+        let mut entries: Vec<(String, u64)> = self.freq.into_iter().collect();
+        entries.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let distinct_count = entries.len();
+        let top_values = entries
+            .into_iter()
+            .take(5)
+            .map(|(value, count)| ValueFrequency {
+                value: strip_bidi_controls(&value),
+                count,
+            })
+            .collect();
+
+        let (min, max, mean) = if self.num_count > 0 {
+            (Some(self.min), Some(self.max), Some(self.mean))
+        } else {
+            (None, None, None)
+        };
+
+        ColumnProfile {
+            index,
+            name,
+            inferred_type,
+            non_empty: self.non_empty,
+            null_count: self.null_count,
+            distinct_count,
+            is_capped: self.capped,
+            min,
+            max,
+            mean,
+            top_values,
+        }
+    }
+}
+
+pub(crate) fn is_boolean_str(s: &str) -> bool {
     s.eq_ignore_ascii_case("true") || s.eq_ignore_ascii_case("false")
 }
 
-fn parse_sort_number(s: &str) -> Option<f64> {
+pub(crate) fn parse_sort_number(s: &str) -> Option<f64> {
     let v = s.parse::<f64>().ok()?;
     v.is_finite().then_some(v)
 }
 
-fn field_matches(haystack: &str, needle: &str, case_sensitive: bool, needle_ascii: bool) -> bool {
+pub(crate) fn field_matches(
+    haystack: &str,
+    needle: &str,
+    case_sensitive: bool,
+    needle_ascii: bool,
+) -> bool {
     if case_sensitive {
         return haystack.contains(needle);
     }

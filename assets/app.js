@@ -9,6 +9,9 @@
   const OVERSCAN_ROWS = 12;
   const CHUNK_SIZE = 160;
   const FILTER_DEBOUNCE_MS = 180;
+  const PROFILE_DEBOUNCE_MS = 250;
+  const MAX_CELL_EDIT_BYTES = 200 * 1024;
+  const textEncoder = new TextEncoder();
 
   const state = {
     docVersion: 0,
@@ -22,6 +25,18 @@
     filterText: "",
     filterCol: null,
     caseSensitive: false,
+    editable: false,
+    readOnlyReason: "",
+    isUntitled: false,
+    dirty: false,
+    canUndo: false,
+    canRedo: false,
+    externalConflict: false,
+    externalMissing: false,
+    readOnlyReloadAvailable: false,
+    editingCell: null, // { viewRow, col, originalValue, inputEl, committing }
+    pendingFocusCell: null, // { viewRow, col, scrollIntoView }
+    inspectorOriginalVal: "",
     cache: new Map(), // view_row -> { num, cells }
     inFlightStart: -1,
     inFlightEnd: -1,
@@ -29,6 +44,8 @@
     selectedCol: -1,
     profileOpen: false,
     profileLoadedForDoc: -1,
+    profileStale: false,
+    profileTimer: 0,
     filterTimer: 0,
     scrollRaf: 0,
     scrollEndTimer: 0,
@@ -39,6 +56,376 @@
     recentFiles: Array.isArray(BOOT.recentFiles) ? BOOT.recentFiles : [],
     isRegistered: Boolean(BOOT.isRegistered),
   };
+
+  const FORMULA_TRIGGER_RE = /^[=+\-@\uFF1D\uFF0B\uFF0D\uFF20]/;
+
+  function isLeadingFormulaSkipChar(ch) {
+    const code = ch.charCodeAt(0);
+    return (
+      code <= 0x20 ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0xfeff ||
+      code === 0x200b ||
+      /\s/.test(ch)
+    );
+  }
+
+  function isFormulaInjectionRisk(raw) {
+    const s = String(raw ?? "");
+    if (!s) return false;
+    if (s[0] === "\t" || s[0] === "\r" || s[0] === "\n" || FORMULA_TRIGGER_RE.test(s)) {
+      return true;
+    }
+    let idx = 0;
+    while (idx < s.length && isLeadingFormulaSkipChar(s[idx])) {
+      idx += 1;
+    }
+    return idx < s.length && FORMULA_TRIGGER_RE.test(s[idx]);
+  }
+
+  function utf8ByteLength(str) {
+    return textEncoder.encode(String(str ?? "")).length;
+  }
+
+  function syncSummaryFlags(sum) {
+    if (!sum) {
+      state.editable = false;
+      state.readOnlyReason = "";
+      state.isUntitled = false;
+      state.dirty = false;
+      state.canUndo = false;
+      state.canRedo = false;
+      return;
+    }
+    state.editable = Boolean(sum.editable);
+    state.readOnlyReason = String(sum.read_only_reason || "");
+    state.isUntitled = Boolean(sum.is_untitled);
+    state.dirty = Boolean(sum.dirty);
+    state.canUndo = Boolean(sum.can_undo);
+    state.canRedo = Boolean(sum.can_redo);
+  }
+
+  function markProfileStale() {
+    state.profileStale = true;
+    state.profileLoadedForDoc = -1;
+    if (!state.profileOpen || !state.summary) return;
+    if (state.profileTimer) clearTimeout(state.profileTimer);
+    state.profileTimer = setTimeout(() => {
+      state.profileTimer = 0;
+      if (!state.profileOpen || !state.summary) return;
+      state.profileId += 1;
+      ipcSend("request_profile", {
+        doc_version: state.docVersion,
+        profile_id: state.profileId,
+      });
+    }, PROFILE_DEBOUNCE_MS);
+  }
+
+  function commitInspectorIfDirty() {
+    const inspEl = el("inspector-value");
+    if (
+      !inspEl ||
+      !state.summary ||
+      !state.editable ||
+      state.selectedRow < 0 ||
+      state.selectedCol < 0
+    ) {
+      return;
+    }
+    const nextVal = inspEl.value;
+    if (nextVal === state.inspectorOriginalVal) return;
+    if (utf8ByteLength(nextVal) > MAX_CELL_EDIT_BYTES) {
+      inspEl.value = state.inspectorOriginalVal;
+      CaelUI.showToast("Cell value exceeds maximum editable size (200 KB).");
+      return;
+    }
+    state.inspectorOriginalVal = nextVal;
+    ipcSend("edit_cell", {
+      doc_version: state.docVersion,
+      query_id: state.queryId,
+      view_row: state.selectedRow,
+      col: state.selectedCol,
+      value: nextVal,
+      move_dir: "none",
+    });
+  }
+
+  function triggerSave(saveAs) {
+    if (!state.summary || !state.editable) return;
+    commitActiveEdit("none");
+    commitInspectorIfDirty();
+    ipcSend(saveAs ? "save_as" : "save", { doc_version: state.docVersion });
+  }
+
+  function triggerNewUntitled() {
+    commitActiveEdit("none");
+    commitInspectorIfDirty();
+    ipcSend("new_untitled");
+  }
+
+  function triggerUndo() {
+    if (!state.summary || !state.canUndo) return;
+    commitActiveEdit("none");
+    commitInspectorIfDirty();
+    ipcSend("undo", { doc_version: state.docVersion });
+  }
+
+  function triggerRedo() {
+    if (!state.summary || !state.canRedo) return;
+    commitActiveEdit("none");
+    commitInspectorIfDirty();
+    ipcSend("redo", { doc_version: state.docVersion });
+  }
+
+  function triggerInsertRow(position, viewRowOverride) {
+    if (!state.summary || !state.editable) return;
+    commitActiveEdit("none");
+    const vr =
+      typeof viewRowOverride === "number"
+        ? viewRowOverride
+        : state.selectedRow >= 0
+          ? state.selectedRow
+          : null;
+    ipcSend("insert_row", {
+      doc_version: state.docVersion,
+      query_id: state.queryId,
+      view_row: vr,
+      position: position === "above" ? "above" : "below",
+    });
+  }
+
+  function triggerDeleteRow(viewRowOverride) {
+    if (!state.summary || !state.editable) return;
+    const vr = typeof viewRowOverride === "number" ? viewRowOverride : state.selectedRow;
+    if (vr < 0) return;
+    commitActiveEdit("none");
+    ipcSend("delete_row", {
+      doc_version: state.docVersion,
+      query_id: state.queryId,
+      view_row: vr,
+    });
+  }
+
+  function triggerInsertColumn(position, colOverride) {
+    if (!state.summary || !state.editable) return;
+    const c = typeof colOverride === "number" ? colOverride : state.selectedCol;
+    if (c < 0) return;
+    commitActiveEdit("none");
+    ipcSend("insert_column", {
+      doc_version: state.docVersion,
+      col: c,
+      position: position === "left" ? "left" : "right",
+      name: null,
+    });
+  }
+
+  function triggerDeleteColumn(colOverride) {
+    if (!state.summary || !state.editable) return;
+    const c = typeof colOverride === "number" ? colOverride : state.selectedCol;
+    if (c < 0) return;
+    commitActiveEdit("none");
+    ipcSend("delete_column", {
+      doc_version: state.docVersion,
+      col: c,
+    });
+  }
+
+  function openRenameColumnModal(colOverride) {
+    if (!state.summary || !state.editable || !state.summary.has_header) return;
+    const c = typeof colOverride === "number" ? colOverride : state.selectedCol;
+    if (c < 0) return;
+    commitActiveEdit("none");
+    const headers = state.summary.headers || [];
+    const curName = String(headers[c] ?? `Column ${c + 1}`);
+
+    let modal = document.getElementById("rename-col-modal");
+    if (!modal) {
+      modal = document.createElement("div");
+      modal.id = "rename-col-modal";
+      modal.className = "cael-modal-backdrop hidden";
+      modal.setAttribute("role", "dialog");
+      modal.setAttribute("aria-modal", "true");
+      modal.setAttribute("aria-labelledby", "rename-col-title");
+      (document.getElementById("app-root") || document.body).appendChild(modal);
+    }
+
+    modal.textContent = "";
+    const card = document.createElement("div");
+    card.className = "cael-modal-card";
+
+    const header = document.createElement("div");
+    header.className = "app-dialog-header";
+    const title = document.createElement("h2");
+    title.id = "rename-col-title";
+    title.textContent = `Rename Column ${c + 1}`;
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "tb-btn";
+    closeBtn.setAttribute("aria-label", "Close rename dialog");
+    closeBtn.textContent = "✕";
+    header.appendChild(title);
+    header.appendChild(closeBtn);
+
+    const form = document.createElement("form");
+    form.className = "rename-col-form";
+    const label = document.createElement("label");
+    label.className = "rename-col-label";
+    label.setAttribute("for", "rename-col-input");
+    label.textContent = "Column header name";
+    const input = document.createElement("input");
+    input.id = "rename-col-input";
+    input.type = "text";
+    input.className = "rename-col-input";
+    input.value = curName;
+    input.autocomplete = "off";
+    input.spellcheck = false;
+
+    const actions = document.createElement("div");
+    actions.className = "app-dialog-actions";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "about-btn";
+    cancelBtn.textContent = "Cancel";
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "submit";
+    saveBtn.className = "about-btn about-btn-primary";
+    saveBtn.textContent = "Rename";
+    actions.appendChild(saveBtn);
+    actions.appendChild(cancelBtn);
+
+    form.appendChild(label);
+    form.appendChild(input);
+    form.appendChild(actions);
+
+    card.appendChild(header);
+    card.appendChild(form);
+    modal.appendChild(card);
+
+    const close = () => {
+      modal.classList.add("hidden");
+      modal.textContent = "";
+      CaelUI.deactivateModal(modal, true);
+    };
+
+    closeBtn.addEventListener("click", close);
+    cancelBtn.addEventListener("click", close);
+    modal.onclick = (e) => {
+      if (e.target === modal) close();
+    };
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const next = input.value;
+      if (utf8ByteLength(next) > MAX_CELL_EDIT_BYTES) {
+        CaelUI.showToast("Column name exceeds maximum editable size (200 KB).");
+        return;
+      }
+      close();
+      if (next !== curName) {
+        ipcSend("rename_column", {
+          doc_version: state.docVersion,
+          col: c,
+          name: next,
+        });
+      }
+    });
+
+    modal.classList.remove("hidden");
+    CaelUI.activateModal(modal, "#rename-col-input", { onEscape: close });
+    requestAnimationFrame(() => input.select());
+  }
+
+  function renderConflictBanner() {
+    const banner = el("conflict-banner");
+    if (!banner) return;
+    banner.textContent = "";
+    if (!state.externalConflict || !state.summary) {
+      banner.classList.add("hidden");
+      return;
+    }
+
+    const msg = document.createElement("span");
+    msg.className = "conflict-text";
+    const actions = document.createElement("div");
+    actions.className = "conflict-actions";
+
+    if (state.externalMissing) {
+      msg.textContent = "This file was deleted or moved on disk.";
+      const saveAsBtn = document.createElement("button");
+      saveAsBtn.type = "button";
+      saveAsBtn.className = "tb-btn conflict-btn-reload";
+      saveAsBtn.textContent = "Save As…";
+      saveAsBtn.addEventListener("click", () => {
+        ipcSend("resolve_conflict", {
+          doc_version: state.docVersion,
+          resolution: "save_as",
+        });
+      });
+      const keepBtn = document.createElement("button");
+      keepBtn.type = "button";
+      keepBtn.className = "tb-btn";
+      keepBtn.textContent = "Keep My Edits";
+      keepBtn.addEventListener("click", () => {
+        ipcSend("resolve_conflict", {
+          doc_version: state.docVersion,
+          resolution: "keep",
+        });
+      });
+      actions.appendChild(saveAsBtn);
+      actions.appendChild(keepBtn);
+    } else if (state.readOnlyReloadAvailable) {
+      msg.textContent = "This file changed on disk. Reload to view the latest contents.";
+      const reloadBtn = document.createElement("button");
+      reloadBtn.type = "button";
+      reloadBtn.className = "tb-btn conflict-btn-reload";
+      reloadBtn.textContent = "Reload from Disk";
+      reloadBtn.addEventListener("click", () => {
+        ipcSend("resolve_conflict", {
+          doc_version: state.docVersion,
+          resolution: "reload",
+        });
+      });
+      const dismissBtn = document.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.className = "tb-btn";
+      dismissBtn.textContent = "Dismiss";
+      dismissBtn.addEventListener("click", () => {
+        ipcSend("resolve_conflict", {
+          doc_version: state.docVersion,
+          resolution: "keep",
+        });
+      });
+      actions.appendChild(reloadBtn);
+      actions.appendChild(dismissBtn);
+    } else {
+      msg.textContent = "This file changed on disk while you have unsaved edits.";
+      const reloadBtn = document.createElement("button");
+      reloadBtn.type = "button";
+      reloadBtn.className = "tb-btn conflict-btn-reload";
+      reloadBtn.textContent = "Reload from Disk";
+      reloadBtn.addEventListener("click", () => {
+        ipcSend("resolve_conflict", {
+          doc_version: state.docVersion,
+          resolution: "reload",
+        });
+      });
+      const keepBtn = document.createElement("button");
+      keepBtn.type = "button";
+      keepBtn.className = "tb-btn";
+      keepBtn.textContent = "Keep My Edits";
+      keepBtn.addEventListener("click", () => {
+        ipcSend("resolve_conflict", {
+          doc_version: state.docVersion,
+          resolution: "keep",
+        });
+      });
+      actions.appendChild(reloadBtn);
+      actions.appendChild(keepBtn);
+    }
+
+    banner.appendChild(msg);
+    banner.appendChild(actions);
+    banner.classList.remove("hidden");
+  }
 
   function getZoomPercent() {
     return Math.max(50, Math.min(250, Math.trunc(Number(state.config.zoomPercent) || 100)));
@@ -217,19 +604,43 @@
 
   function buildFileMenuItems() {
     const hasDoc = Boolean(state.summary);
+    const canSave = hasDoc && state.editable && (state.dirty || state.isUntitled);
     const revealLabel = BOOT.isWindows === false ? "Reveal in File Manager" : "Reveal in Explorer";
     const items = [
+      {
+        label: "New Empty CSV",
+        shortcut: "Ctrl+N",
+        shortcutAria: "Control+N",
+        onClick: () => triggerNewUntitled(),
+      },
       {
         label: "Open File…",
         shortcut: "Ctrl+O",
         shortcutAria: "Control+O",
-        onClick: () => ipcSend("open_dialog"),
+        onClick: () => {
+          commitActiveEdit("none");
+          ipcSend("open_dialog");
+        },
+      },
+      {
+        label: "Save",
+        shortcut: "Ctrl+S",
+        shortcutAria: "Control+S",
+        disabled: !canSave,
+        onClick: () => triggerSave(false),
+      },
+      {
+        label: "Save As…",
+        shortcut: "Ctrl+Shift+S",
+        shortcutAria: "Control+Shift+S",
+        disabled: !hasDoc || !state.editable,
+        onClick: () => triggerSave(true),
       },
       {
         label: "Reload",
         shortcut: "Ctrl+R",
         shortcutAria: "Control+R",
-        disabled: !hasDoc,
+        disabled: !hasDoc || state.isUntitled,
         onClick: () => triggerReload(),
       },
       {
@@ -237,6 +648,7 @@
         disabled: !hasDoc,
         onClick: () => {
           if (state.summary) {
+            commitActiveEdit("none");
             ipcSend("export_csv", {
               doc_version: state.docVersion,
               query_id: state.queryId,
@@ -246,7 +658,7 @@
       },
       {
         label: revealLabel,
-        disabled: !hasDoc,
+        disabled: !hasDoc || state.isUntitled,
         onClick: () => revealCurrentFile(),
       },
       { type: "divider" },
@@ -259,7 +671,10 @@
         items.push({
           label: baseName,
           title: display,
-          onClick: () => ipcSend("open_path", { path: String(item.path || "") }),
+          onClick: () => {
+            commitActiveEdit("none");
+            ipcSend("open_path", { path: String(item.path || "") });
+          },
         });
       });
     } else {
@@ -284,7 +699,10 @@
         label: "Exit",
         shortcut: "Alt+F4",
         shortcutAria: "Alt+F4",
-        onClick: () => ipcSend("close_window"),
+        onClick: () => {
+          commitActiveEdit("none");
+          ipcSend("close_window");
+        },
       },
     );
     return items;
@@ -294,7 +712,69 @@
     const hasDoc = Boolean(state.summary);
     const hasRow = hasDoc && state.selectedRow >= 0;
     const hasCell = hasRow && state.selectedCol >= 0;
+    const canEdit = hasDoc && state.editable;
+    const canRename = canEdit && Boolean(state.summary?.has_header) && state.selectedCol >= 0;
+    const canDelCol = canEdit && (state.summary?.col_count || 0) > 1 && state.selectedCol >= 0;
     return [
+      {
+        label: "Undo",
+        shortcut: "Ctrl+Z",
+        shortcutAria: "Control+Z",
+        disabled: !state.canUndo,
+        onClick: () => triggerUndo(),
+      },
+      {
+        label: "Redo",
+        shortcut: "Ctrl+Y",
+        shortcutAria: "Control+Y",
+        disabled: !state.canRedo,
+        onClick: () => triggerRedo(),
+      },
+      { type: "divider" },
+      {
+        label: "Edit Cell",
+        shortcut: "F2",
+        shortcutAria: "F2",
+        disabled: !canEdit || !hasCell,
+        onClick: () => startCellEdit(state.selectedRow, state.selectedCol),
+      },
+      {
+        label: "Insert Row Above",
+        disabled: !canEdit,
+        onClick: () => triggerInsertRow("above"),
+      },
+      {
+        label: "Insert Row Below",
+        disabled: !canEdit,
+        onClick: () => triggerInsertRow("below"),
+      },
+      {
+        label: "Delete Row",
+        disabled: !canEdit || !hasRow,
+        onClick: () => triggerDeleteRow(),
+      },
+      { type: "divider" },
+      {
+        label: "Insert Column Left",
+        disabled: !canEdit || state.selectedCol < 0,
+        onClick: () => triggerInsertColumn("left"),
+      },
+      {
+        label: "Insert Column Right",
+        disabled: !canEdit || state.selectedCol < 0,
+        onClick: () => triggerInsertColumn("right"),
+      },
+      {
+        label: "Rename Column…",
+        disabled: !canRename,
+        onClick: () => openRenameColumnModal(),
+      },
+      {
+        label: "Delete Column",
+        disabled: !canDelCol,
+        onClick: () => triggerDeleteColumn(),
+      },
+      { type: "divider" },
       {
         label: "Copy Cell (Safe)",
         disabled: !hasCell,
@@ -335,7 +815,7 @@
       },
       {
         label: "Copy File Path",
-        disabled: !hasDoc,
+        disabled: !hasDoc || state.isUntitled,
         onClick: () => copyFilePath(),
       },
       { type: "divider" },
@@ -550,11 +1030,20 @@
       onAbout: () => openAbout(),
       quickActions: [
         {
+          id: "btn-save",
+          label: state.dirty ? "● Save" : "Save",
+          extraClass: state.dirty ? "tb-save-dirty" : "",
+          title: "Save (Ctrl+S)",
+          ariaLabel: state.dirty ? "Save modified file" : "Save file",
+          disabled: !hasDoc || !state.editable || (!state.dirty && !state.isUntitled),
+          onClick: () => triggerSave(false),
+        },
+        {
           id: "btn-reload",
           icon: "reload",
           title: "Reload file (Ctrl+R / F5)",
           ariaLabel: "Reload file",
-          disabled: !hasDoc,
+          disabled: !hasDoc || state.isUntitled,
           onClick: () => triggerReload(),
         },
         {
@@ -622,13 +1111,29 @@
     }
 
     const diag = sum.diagnostics || {};
-    const leftItems = [
-      {
-        id: "sb-encoding",
-        text: diag.has_bom ? "UTF-8 BOM" : "UTF-8",
+    const leftItems = [];
+    if (state.dirty) {
+      leftItems.push({
+        id: "sb-dirty",
+        text: "● Modified",
+        extraClass: "sb-dirty",
         sepBefore: showMetrics,
-      },
-    ];
+      });
+    } else if (!state.editable) {
+      leftItems.push({
+        id: "sb-readonly",
+        text: "Read-only",
+        extraClass: "sb-readonly",
+        title: state.readOnlyReason || "Opened in read-only fast mode",
+        sepBefore: showMetrics,
+      });
+    }
+
+    leftItems.push({
+      id: "sb-encoding",
+      text: diag.has_bom ? "UTF-8 BOM" : "UTF-8",
+      sepBefore: showMetrics || leftItems.length > 0,
+    });
 
     if (diag.line_ending && diag.line_ending !== "none") {
       leftItems.push({
@@ -727,16 +1232,27 @@
   function renderTableHeader() {
     const thead = el("table-head");
     const caption = el("table-caption");
+    const tableEl = el("data-table");
     if (!thead || !state.summary) return;
+    if (tableEl) {
+      const colCount = Math.max(1, state.summary.col_count || 1);
+      tableEl.setAttribute("aria-rowcount", String(state.totalView + 1));
+      tableEl.setAttribute("aria-colcount", String(colCount + 1));
+      tableEl.setAttribute("aria-readonly", state.editable ? "false" : "true");
+    }
     if (caption) {
       caption.textContent = `${state.summary.display_name || "CSV table"} — ${formatNumber(state.totalView)} rows, ${formatNumber(state.summary.col_count || 0)} columns`;
     }
 
     thead.textContent = "";
     const tr = document.createElement("tr");
+    tr.setAttribute("role", "row");
+    tr.setAttribute("aria-rowindex", "1");
 
     const rnTh = document.createElement("th");
     rnTh.scope = "col";
+    rnTh.setAttribute("role", "columnheader");
+    rnTh.setAttribute("aria-colindex", "1");
     rnTh.className = "col-rownum";
     rnTh.textContent = "#";
     tr.appendChild(rnTh);
@@ -746,12 +1262,15 @@
     for (let c = 0; c < colCount; c++) {
       const th = document.createElement("th");
       th.scope = "col";
+      th.setAttribute("role", "columnheader");
+      th.setAttribute("aria-colindex", String(c + 2));
       if (state.sortCol === c) {
         th.setAttribute("aria-sort", state.sortDesc ? "descending" : "ascending");
       }
 
       const btn = document.createElement("button");
       btn.type = "button";
+      btn.id = `col-hdr-${c}`;
       btn.className = "csv-sort-btn";
       btn.setAttribute("aria-description", "Sortable");
 
@@ -772,12 +1291,146 @@
       btn.addEventListener("click", () => {
         toggleSort(colIdx, labelText);
       });
+      btn.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        openColumnContextMenu(colIdx, btn.id);
+      });
 
       th.appendChild(btn);
       tr.appendChild(th);
     }
 
     thead.appendChild(tr);
+  }
+
+  function openColumnContextMenu(colIdx, anchorId) {
+    if (!state.summary) return;
+    const canEdit = state.editable;
+    const canRename = canEdit && Boolean(state.summary.has_header);
+    const canDel = canEdit && (state.summary.col_count || 0) > 1;
+    const headers = state.summary.display_headers || state.summary.headers || [];
+    const labelText = String(headers[colIdx] || `Column ${colIdx + 1}`);
+    CaelUI.openMenuPopover({
+      kind: `col_${colIdx}`,
+      anchorId,
+      ariaLabel: `Column ${labelText} menu`,
+      focusFirst: true,
+      items: [
+        {
+          label: "Sort / Toggle Sort",
+          onClick: () => toggleSort(colIdx, labelText),
+        },
+        { type: "divider" },
+        {
+          label: "Insert Column Left",
+          disabled: !canEdit,
+          onClick: () => triggerInsertColumn("left", colIdx),
+        },
+        {
+          label: "Insert Column Right",
+          disabled: !canEdit,
+          onClick: () => triggerInsertColumn("right", colIdx),
+        },
+        {
+          label: "Rename Column…",
+          disabled: !canRename,
+          onClick: () => openRenameColumnModal(colIdx),
+        },
+        {
+          label: "Delete Column",
+          disabled: !canDel,
+          onClick: () => triggerDeleteColumn(colIdx),
+        },
+      ],
+    });
+  }
+
+  function openCellContextMenu(viewRow, colIdx, anchorId) {
+    if (!state.summary) return;
+    const canEdit = state.editable;
+    const canDelCol = canEdit && (state.summary.col_count || 0) > 1;
+    CaelUI.openMenuPopover({
+      kind: `cell_${viewRow}_${colIdx}`,
+      anchorId,
+      ariaLabel: "Cell actions menu",
+      focusFirst: true,
+      items: [
+        {
+          label: "Edit Cell",
+          shortcut: "F2",
+          disabled: !canEdit,
+          onClick: () => startCellEdit(viewRow, colIdx),
+        },
+        { type: "divider" },
+        {
+          label: "Insert Row Above",
+          disabled: !canEdit,
+          onClick: () => triggerInsertRow("above", viewRow),
+        },
+        {
+          label: "Insert Row Below",
+          disabled: !canEdit,
+          onClick: () => triggerInsertRow("below", viewRow),
+        },
+        {
+          label: "Delete Row",
+          disabled: !canEdit,
+          onClick: () => triggerDeleteRow(viewRow),
+        },
+        { type: "divider" },
+        {
+          label: "Insert Column Left",
+          disabled: !canEdit,
+          onClick: () => triggerInsertColumn("left", colIdx),
+        },
+        {
+          label: "Insert Column Right",
+          disabled: !canEdit,
+          onClick: () => triggerInsertColumn("right", colIdx),
+        },
+        {
+          label: "Delete Column",
+          disabled: !canDelCol,
+          onClick: () => triggerDeleteColumn(colIdx),
+        },
+        { type: "divider" },
+        {
+          label: "Copy Cell (Safe)",
+          onClick: () => {
+            ipcSend("copy_cell", {
+              doc_version: state.docVersion,
+              query_id: state.queryId,
+              view_row: viewRow,
+              col: colIdx,
+              safe: true,
+            });
+          },
+        },
+        {
+          label: "Copy Cell (Raw)",
+          onClick: () => {
+            ipcSend("copy_cell", {
+              doc_version: state.docVersion,
+              query_id: state.queryId,
+              view_row: viewRow,
+              col: colIdx,
+              safe: false,
+            });
+          },
+        },
+        {
+          label: "Copy Row (CSV Safe)",
+          onClick: () => {
+            ipcSend("copy_row", {
+              doc_version: state.docVersion,
+              query_id: state.queryId,
+              view_row: viewRow,
+              safe: true,
+            });
+          },
+        },
+      ],
+    });
   }
 
   function toggleSort(colIdx, labelText) {
@@ -797,9 +1450,7 @@
     if (state.sortCol === null) {
       CaelUI.announce(`Cleared sort on ${labelText}`);
     } else {
-      CaelUI.announce(
-        `Sorted by ${labelText}, ${state.sortDesc ? "descending" : "ascending"}`,
-      );
+      CaelUI.announce(`Sorted by ${labelText}, ${state.sortDesc ? "descending" : "ascending"}`);
     }
     runQuery();
   }
@@ -875,6 +1526,18 @@
     });
   }
 
+  function updateFormulaBadge(val) {
+    const badge = el("inspector-formula-badge");
+    if (!badge) return;
+    if (isFormulaInjectionRisk(val)) {
+      badge.textContent = "⚠ Formula trigger (neutralized on Safe Copy/Export)";
+      badge.classList.remove("hidden");
+    } else {
+      badge.textContent = "";
+      badge.classList.add("hidden");
+    }
+  }
+
   function updateCellInspector() {
     const coordEl = el("inspector-coord");
     const valEl = el("inspector-value");
@@ -884,7 +1547,12 @@
 
     if (!state.summary || state.selectedRow < 0 || state.selectedCol < 0) {
       if (coordEl) coordEl.textContent = "No cell selected";
-      if (valEl) valEl.value = "";
+      if (valEl) {
+        valEl.value = "";
+        valEl.readOnly = true;
+      }
+      state.inspectorOriginalVal = "";
+      updateFormulaBadge("");
       if (btnSafe) btnSafe.disabled = true;
       if (btnRaw) btnRaw.disabled = true;
       if (btnRow) btnRow.disabled = true;
@@ -901,15 +1569,222 @@
         : "";
 
     if (coordEl) coordEl.textContent = `Row ${formatNumber(rowNum)} · ${colName}`;
-    if (valEl) valEl.value = cellVal;
+    state.inspectorOriginalVal = cellVal;
+    if (valEl) {
+      valEl.value = cellVal;
+      valEl.readOnly = !state.editable || !rowEntry;
+    }
+    updateFormulaBadge(cellVal);
     if (btnSafe) btnSafe.disabled = false;
     if (btnRaw) btnRaw.disabled = false;
     if (btnRow) btnRow.disabled = false;
   }
 
+  function moveFocusBy(deltaRow, deltaCol) {
+    if (!state.summary || state.totalView === 0) return;
+    const colCount = Math.max(1, state.summary.col_count || 1);
+    const curRow = Math.max(state.selectedRow, 0);
+    const curCol = Math.max(state.selectedCol, 0);
+    const nextRow = Math.max(0, Math.min(state.totalView - 1, curRow + deltaRow));
+    const nextCol = Math.max(0, Math.min(colCount - 1, curCol + deltaCol));
+    focusCell(nextRow, nextCol, true);
+  }
+
+  function applyMoveDir(baseRow, baseCol, moveDir) {
+    if (!moveDir || moveDir === "none") return;
+    if (moveDir === "down") {
+      state.selectedRow = baseRow;
+      state.selectedCol = baseCol;
+      moveFocusBy(1, 0);
+    } else if (moveDir === "right") {
+      state.selectedRow = baseRow;
+      state.selectedCol = baseCol;
+      moveFocusBy(0, 1);
+    } else if (moveDir === "left") {
+      state.selectedRow = baseRow;
+      state.selectedCol = baseCol;
+      moveFocusBy(0, -1);
+    }
+  }
+
+  function ensureCellVisible(viewRow) {
+    const viewport = el("table-viewport");
+    if (!viewport || state.totalView === 0) return;
+    const { rowHeight, scale } = getVirtualMetrics();
+    const top = viewRow * rowHeight * scale;
+    const bottom = top + rowHeight * scale;
+    if (top < viewport.scrollTop) {
+      viewport.scrollTop = Math.max(0, Math.floor(top));
+    } else if (bottom > viewport.scrollTop + viewport.clientHeight) {
+      viewport.scrollTop = Math.max(0, Math.ceil(bottom - viewport.clientHeight));
+    }
+  }
+
+  function focusCell(viewRow, colIdx, scrollIntoView) {
+    if (!state.summary || state.totalView === 0) return;
+    const colCount = Math.max(1, state.summary.col_count || 1);
+    const r = Math.max(0, Math.min(state.totalView - 1, viewRow));
+    const c = Math.max(0, Math.min(colCount - 1, colIdx));
+    state.selectedRow = r;
+    state.selectedCol = c;
+    if (scrollIntoView) ensureCellVisible(r);
+    renderVisibleRows();
+    const td = document.querySelector(
+      `.csv-table tbody tr[data-view-row="${r}"] td[data-col="${c}"]`,
+    );
+    if (td instanceof HTMLElement) {
+      td.focus({ preventScroll: true });
+      state.pendingFocusCell = null;
+    } else {
+      state.pendingFocusCell = { viewRow: r, col: c, scrollIntoView: false };
+    }
+    updateCellInspector();
+  }
+
+  function startCellEdit(viewRow, colIdx, initialChar) {
+    if (!state.summary || !state.editable) return;
+    if (viewRow < 0 || colIdx < 0 || viewRow >= state.totalView) return;
+    const entry = state.cache.get(viewRow);
+    if (!entry) return;
+    if (state.editingCell) {
+      if (state.editingCell.viewRow === viewRow && state.editingCell.col === colIdx) return;
+      commitActiveEdit("none");
+    }
+
+    const td = document.querySelector(
+      `.csv-table tbody tr[data-view-row="${viewRow}"] td[data-col="${colIdx}"]`,
+    );
+    if (!(td instanceof HTMLElement)) {
+      ensureCellVisible(viewRow);
+      renderVisibleRows();
+      return;
+    }
+
+    const rawVal = String(entry.cells[colIdx] ?? "");
+    const useTextarea = rawVal.includes("\n") || rawVal.includes("\r");
+    const editor = document.createElement(useTextarea ? "textarea" : "input");
+    if (!useTextarea) editor.type = "text";
+    editor.className = useTextarea
+      ? "csv-cell-editor csv-cell-editor-multiline"
+      : "csv-cell-editor";
+    editor.value = typeof initialChar === "string" ? initialChar : rawVal;
+    editor.spellcheck = false;
+    editor.setAttribute("aria-label", `Editing row ${entry.num}, column ${colIdx + 1}`);
+
+    state.editingCell = {
+      viewRow,
+      col: colIdx,
+      originalValue: rawVal,
+      inputEl: editor,
+      committing: false,
+      tdEl: td,
+    };
+
+    td.textContent = "";
+    td.classList.add("cell-editing");
+    td.appendChild(editor);
+    editor.focus({ preventScroll: true });
+    if (typeof initialChar === "string") {
+      const len = editor.value.length;
+      editor.setSelectionRange(len, len);
+    } else {
+      editor.select();
+    }
+
+    editor.addEventListener("input", () => {
+      updateFormulaBadge(editor.value);
+    });
+
+    editor.addEventListener("keydown", (e) => {
+      if (!state.editingCell || state.editingCell.inputEl !== editor) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelActiveEdit();
+      } else if (e.key === "Enter" && (!useTextarea || !e.shiftKey)) {
+        e.preventDefault();
+        e.stopPropagation();
+        commitActiveEdit("down");
+      } else if (e.key === "Tab") {
+        e.preventDefault();
+        e.stopPropagation();
+        commitActiveEdit(e.shiftKey ? "left" : "right");
+      }
+    });
+
+    editor.addEventListener("blur", () => {
+      if (
+        state.editingCell &&
+        state.editingCell.inputEl === editor &&
+        !state.editingCell.committing
+      ) {
+        commitActiveEdit("none");
+      }
+    });
+  }
+
+  function cancelActiveEdit() {
+    const ed = state.editingCell;
+    if (!ed || ed.committing) return;
+    ed.committing = true;
+    state.editingCell = null;
+    const { viewRow, col, originalValue, tdEl } = ed;
+    if (tdEl && tdEl.isConnected) {
+      tdEl.classList.remove("cell-editing");
+      tdEl.textContent = originalValue;
+      tdEl.focus({ preventScroll: true });
+    }
+    updateFormulaBadge(originalValue);
+    focusCell(viewRow, col, false);
+  }
+
+  function commitActiveEdit(moveDir) {
+    const ed = state.editingCell;
+    if (!ed || ed.committing) return;
+    ed.committing = true;
+    const { viewRow, col, originalValue, inputEl, tdEl } = ed;
+    const nextValue = inputEl.value;
+    state.editingCell = null;
+
+    if (tdEl && tdEl.isConnected) {
+      tdEl.classList.remove("cell-editing");
+      tdEl.textContent = nextValue;
+    }
+
+    if (utf8ByteLength(nextValue) > MAX_CELL_EDIT_BYTES) {
+      if (tdEl && tdEl.isConnected) tdEl.textContent = originalValue;
+      CaelUI.showToast("Cell value exceeds maximum editable size (200 KB).");
+      focusCell(viewRow, col, false);
+      return;
+    }
+
+    if (nextValue === originalValue) {
+      if (moveDir && moveDir !== "none") {
+        applyMoveDir(viewRow, col, moveDir);
+      } else if (tdEl && tdEl.isConnected) {
+        tdEl.focus({ preventScroll: true });
+      }
+      return;
+    }
+
+    ipcSend("edit_cell", {
+      doc_version: state.docVersion,
+      query_id: state.queryId,
+      view_row: viewRow,
+      col,
+      value: nextValue,
+      move_dir: moveDir || "none",
+    });
+  }
+
   function renderVisibleRows() {
     const tbody = el("table-body");
     if (!tbody || !state.summary) return;
+
+    if (state.editingCell) {
+      // Keep active inline editor mounted instead of wiping it mid-keystroke.
+      return;
+    }
 
     const colCount = Math.max(1, state.summary.col_count || 1);
     const totalCols = colCount + 1;
@@ -917,10 +1792,14 @@
 
     requestMissingRows(start, end);
 
+    const rovingRow = Math.max(state.selectedRow, 0);
+    const rovingCol = Math.max(state.selectedCol, 0);
+
     const frag = document.createDocumentFragment();
     if (state.totalView === 0) {
       const emptyTr = document.createElement("tr");
       emptyTr.className = "csv-empty-results";
+      emptyTr.setAttribute("role", "row");
       const emptyTd = document.createElement("td");
       emptyTd.colSpan = totalCols;
       emptyTd.textContent = state.filterText
@@ -948,19 +1827,33 @@
       const entry = state.cache.get(v);
       const tr = document.createElement("tr");
       tr.className = "csv-row";
+      tr.setAttribute("role", "row");
+      tr.setAttribute("aria-rowindex", String(v + 2));
       tr.setAttribute("data-view-row", String(v));
 
       const rnTd = document.createElement("td");
       rnTd.className = "col-rownum";
+      rnTd.id = `rn-${v}`;
+      rnTd.setAttribute("role", "rowheader");
+      rnTd.setAttribute("aria-colindex", "1");
       rnTd.textContent = entry ? formatNumber(entry.num) : "…";
+      const rowNumForMenu = v;
+      rnTd.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        openCellContextMenu(rowNumForMenu, Math.max(0, state.selectedCol), rnTd.id);
+      });
       tr.appendChild(rnTd);
 
       const cells = entry ? entry.cells : [];
       for (let c = 0; c < colCount; c++) {
         const td = document.createElement("td");
         const val = entry ? String(cells[c] ?? "") : "";
+        td.id = `cell-${v}-${c}`;
+        td.setAttribute("role", "gridcell");
+        td.setAttribute("aria-colindex", String(c + 2));
+        td.setAttribute("data-col", String(c));
         td.textContent = val;
-        td.tabIndex = -1;
+        td.tabIndex = v === rovingRow && c === rovingCol ? 0 : -1;
         if (val) td.title = val;
         if (v === state.selectedRow && c === state.selectedCol) {
           td.classList.add("cell-selected");
@@ -969,6 +1862,15 @@
         const colIdx = c;
         td.addEventListener("click", () => {
           selectCell(rowIdx, colIdx, td);
+        });
+        td.addEventListener("dblclick", () => {
+          selectCell(rowIdx, colIdx, td);
+          if (state.editable) startCellEdit(rowIdx, colIdx);
+        });
+        td.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          selectCell(rowIdx, colIdx, td);
+          openCellContextMenu(rowIdx, colIdx, td.id);
         });
         tr.appendChild(td);
       }
@@ -993,11 +1895,15 @@
 
   function selectCell(viewRow, colIdx, tdEl) {
     const prev = document.querySelector(".csv-table tbody td.cell-selected");
-    if (prev) prev.classList.remove("cell-selected");
+    if (prev) {
+      prev.classList.remove("cell-selected");
+      prev.tabIndex = -1;
+    }
     state.selectedRow = viewRow;
     state.selectedCol = colIdx;
     if (tdEl) {
       tdEl.classList.add("cell-selected");
+      tdEl.tabIndex = 0;
       tdEl.focus({ preventScroll: true });
     }
     updateCellInspector();
@@ -1345,9 +2251,82 @@
       {
         mode: "commands",
         badge: "Cmd",
+        title: "New Empty CSV",
+        sub: "Ctrl+N",
+        run: () => triggerNewUntitled(),
+      },
+      {
+        mode: "commands",
+        badge: "Cmd",
         title: "Open CSV / TSV File…",
         sub: "Ctrl+O",
-        run: () => ipcSend("open_dialog"),
+        run: () => {
+          commitActiveEdit("none");
+          ipcSend("open_dialog");
+        },
+      },
+      {
+        mode: "commands",
+        badge: "Cmd",
+        title: "Save",
+        sub: "Ctrl+S",
+        run: () => triggerSave(false),
+      },
+      {
+        mode: "commands",
+        badge: "Cmd",
+        title: "Save As…",
+        sub: "Ctrl+Shift+S",
+        run: () => triggerSave(true),
+      },
+      {
+        mode: "commands",
+        badge: "Cmd",
+        title: "Undo",
+        sub: "Ctrl+Z",
+        run: () => triggerUndo(),
+      },
+      {
+        mode: "commands",
+        badge: "Cmd",
+        title: "Redo",
+        sub: "Ctrl+Y",
+        run: () => triggerRedo(),
+      },
+      {
+        mode: "commands",
+        badge: "Cmd",
+        title: "Insert Row Below",
+        sub: "Edit",
+        run: () => triggerInsertRow("below"),
+      },
+      {
+        mode: "commands",
+        badge: "Cmd",
+        title: "Delete Selected Row",
+        sub: "Edit",
+        run: () => triggerDeleteRow(),
+      },
+      {
+        mode: "commands",
+        badge: "Cmd",
+        title: "Insert Column Right",
+        sub: "Edit",
+        run: () => triggerInsertColumn("right"),
+      },
+      {
+        mode: "commands",
+        badge: "Cmd",
+        title: "Rename Selected Column…",
+        sub: "Edit",
+        run: () => openRenameColumnModal(),
+      },
+      {
+        mode: "commands",
+        badge: "Cmd",
+        title: "Delete Selected Column",
+        sub: "Edit",
+        run: () => triggerDeleteColumn(),
       },
       {
         mode: "commands",
@@ -1471,24 +2450,33 @@
           return;
         }
         setBusy(false);
+        state.editingCell = null;
         state.docVersion = p.doc_version;
         state.queryId = p.query_id || 0;
         state.delimiterOverride =
           typeof p.delimiter_override === "string" ? p.delimiter_override : "auto";
         state.summary = p.summary;
+        syncSummaryFlags(p.summary);
         state.totalView = p.summary ? p.summary.data_row_count || 0 : 0;
         state.sortCol = null;
         state.sortDesc = false;
+        state.externalConflict = false;
+        state.externalMissing = false;
+        state.readOnlyReloadAvailable = false;
         state.cache.clear();
         state.inFlightStart = -1;
         state.inFlightEnd = -1;
-        state.selectedRow = -1;
-        state.selectedCol = -1;
+        state.selectedRow = state.totalView > 0 ? 0 : -1;
+        state.selectedCol =
+          p.summary && (p.summary.col_count || 0) > 0 && state.totalView > 0 ? 0 : -1;
+        state.pendingFocusCell = null;
         state.profileLoadedForDoc = -1;
+        state.profileStale = false;
 
         el("empty-state")?.classList.add("hidden");
         el("table-shell")?.classList.remove("hidden");
         el("cell-inspector")?.classList.remove("hidden");
+        renderConflictBanner();
         renderToolbar();
 
         const vp = el("table-viewport");
@@ -1509,19 +2497,158 @@
         }
         break;
       }
+      case "doc_saved": {
+        if (p.doc_version !== state.docVersion) return;
+        state.summary = p.summary;
+        syncSummaryFlags(p.summary);
+        renderToolbar();
+        updateStatusBar();
+        renderTableHeader();
+        break;
+      }
+      case "edit_state": {
+        if (p.doc_version !== state.docVersion || !state.summary) return;
+        state.dirty = Boolean(p.dirty);
+        state.canUndo = Boolean(p.can_undo);
+        state.canRedo = Boolean(p.can_redo);
+        state.summary.dirty = state.dirty;
+        state.summary.can_undo = state.canUndo;
+        state.summary.can_redo = state.canRedo;
+        if (typeof p.data_row_count === "number") state.summary.data_row_count = p.data_row_count;
+        if (typeof p.col_count === "number") state.summary.col_count = p.col_count;
+        if (typeof p.file_size === "number") state.summary.file_size = p.file_size;
+        renderToolbar();
+        updateStatusBar();
+        break;
+      }
+      case "cell_edited": {
+        if (p.doc_version !== state.docVersion || p.query_id !== state.queryId) return;
+        if (!state.summary) return;
+        const vr = Number(p.view_row);
+        const col = Number(p.col);
+        const val = String(p.value ?? "");
+        state.dirty = Boolean(p.dirty);
+        state.canUndo = Boolean(p.can_undo);
+        state.canRedo = Boolean(p.can_redo);
+        state.summary.dirty = state.dirty;
+        state.summary.can_undo = state.canUndo;
+        state.summary.can_redo = state.canRedo;
+        const entry = state.cache.get(vr);
+        if (entry && Array.isArray(entry.cells)) {
+          while (entry.cells.length <= col) entry.cells.push("");
+          entry.cells[col] = val;
+        }
+        if (p.changed) {
+          markProfileStale();
+        }
+        if (p.formula_toast) {
+          CaelUI.showToast(
+            "Warning: cell starts with a formula trigger (neutralized on Safe Copy/Export).",
+          );
+        }
+        renderToolbar();
+        updateStatusBar();
+        if (p.move_dir && p.move_dir !== "none") {
+          applyMoveDir(vr, col, p.move_dir);
+        } else {
+          renderVisibleRows();
+          updateCellInspector();
+        }
+        break;
+      }
+      case "table_mutated": {
+        if (p.doc_version !== state.docVersion) return;
+        state.editingCell = null;
+        state.summary = p.summary;
+        syncSummaryFlags(p.summary);
+        if (typeof p.query_id === "number") state.queryId = p.query_id;
+        if ("filter_column" in p) state.filterCol = p.filter_column;
+        if ("sort_column" in p) state.sortCol = p.sort_column;
+        if (typeof p.sort_desc === "boolean") state.sortDesc = p.sort_desc;
+        state.totalView =
+          typeof p.total_view === "number" ? p.total_view : p.summary?.data_row_count || 0;
+        state.cache.clear();
+        state.inFlightStart = -1;
+        state.inFlightEnd = -1;
+        if (typeof p.focus_view_row === "number") {
+          state.selectedRow = Math.max(0, Math.min(state.totalView - 1, p.focus_view_row));
+        } else if (state.totalView === 0) {
+          state.selectedRow = -1;
+        } else if (state.selectedRow >= state.totalView) {
+          state.selectedRow = state.totalView - 1;
+        }
+        const colCount = p.summary?.col_count || 0;
+        if (typeof p.focus_col === "number") {
+          state.selectedCol = Math.max(0, Math.min(colCount - 1, p.focus_col));
+        } else if (colCount === 0) {
+          state.selectedCol = -1;
+        } else if (state.selectedCol >= colCount) {
+          state.selectedCol = colCount - 1;
+        }
+        if (state.selectedRow >= 0 && state.selectedCol >= 0) {
+          state.pendingFocusCell = {
+            viewRow: state.selectedRow,
+            col: state.selectedCol,
+            scrollIntoView: false,
+          };
+        }
+        populateFilterColumns();
+        if (el("filter-col")) {
+          el("filter-col").value = state.filterCol === null ? "all" : String(state.filterCol);
+        }
+        renderToolbar();
+        renderTableHeader();
+        updateStatusBar();
+        updateCellInspector();
+        renderVisibleRows();
+        markProfileStale();
+        break;
+      }
+      case "external_conflict": {
+        state.externalConflict = Boolean(p.conflict);
+        state.externalMissing = Boolean(p.missing);
+        state.readOnlyReloadAvailable = Boolean(p.read_only_reload);
+        renderConflictBanner();
+        break;
+      }
       case "query_ready": {
         if (p.doc_version !== state.docVersion || p.query_id !== state.queryId) {
           return;
         }
         setBusy(false);
         state.totalView = p.filtered_count || 0;
+        if ("filter_column" in p) state.filterCol = p.filter_column;
+        if ("sort_column" in p) state.sortCol = p.sort_column;
+        if (typeof p.sort_desc === "boolean") state.sortDesc = p.sort_desc;
         state.cache.clear();
         state.inFlightStart = -1;
         state.inFlightEnd = -1;
-        state.selectedRow = -1;
-        state.selectedCol = -1;
-        const vp = el("table-viewport");
-        if (vp) vp.scrollTop = 0;
+        const preserve = Boolean(p.preserve_scroll);
+        if (preserve) {
+          if (p.row_hidden_by_filter) {
+            CaelUI.announce("Edited row no longer matches active filter.");
+            state.selectedRow =
+              state.totalView > 0
+                ? Math.min(Math.max(0, state.selectedRow), state.totalView - 1)
+                : -1;
+          } else if (typeof p.focus_view_row === "number") {
+            const targetRow = p.focus_view_row;
+            const targetCol =
+              typeof p.focus_col === "number" ? p.focus_col : Math.max(0, state.selectedCol);
+            state.selectedRow = targetRow;
+            state.selectedCol = targetCol;
+            if (p.move_dir && p.move_dir !== "none") {
+              applyMoveDir(targetRow, targetCol, p.move_dir);
+            } else {
+              state.pendingFocusCell = { viewRow: targetRow, col: targetCol, scrollIntoView: true };
+            }
+          }
+        } else {
+          state.selectedRow = -1;
+          state.selectedCol = -1;
+          const vp = el("table-viewport");
+          if (vp) vp.scrollTop = 0;
+        }
         updateStatusBar();
         updateCellInspector();
         renderTableHeader();
@@ -1555,6 +2682,16 @@
         renderVisibleRows();
         if (state.selectedRow >= start && state.selectedRow < start + rows.length) {
           updateCellInspector();
+        }
+        if (state.pendingFocusCell) {
+          const pf = state.pendingFocusCell;
+          const td = document.querySelector(
+            `.csv-table tbody tr[data-view-row="${pf.viewRow}"] td[data-col="${pf.col}"]`,
+          );
+          if (td instanceof HTMLElement) {
+            state.pendingFocusCell = null;
+            td.focus({ preventScroll: true });
+          }
         }
         break;
       }
@@ -1630,6 +2767,7 @@
 
   function wireUi() {
     el("btn-empty-open")?.addEventListener("click", () => ipcSend("open_dialog"));
+    el("btn-empty-new")?.addEventListener("click", () => triggerNewUntitled());
     el("btn-filter-close")?.addEventListener("click", () => toggleFilterBar(false));
     el("btn-filter-clear")?.addEventListener("click", () => {
       const inp = el("find-input");
@@ -1689,6 +2827,113 @@
       });
     });
 
+    // Editable Cell Inspector (Ctrl+Enter or blur commits; Esc reverts)
+    const inspEl = el("inspector-value");
+    if (inspEl) {
+      inspEl.addEventListener("input", () => {
+        updateFormulaBadge(inspEl.value);
+      });
+      inspEl.addEventListener("blur", commitInspectorIfDirty);
+      inspEl.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          inspEl.value = state.inspectorOriginalVal;
+          updateFormulaBadge(state.inspectorOriginalVal);
+          focusCell(state.selectedRow, state.selectedCol, false);
+        } else if (e.key === "Enter" && e.ctrlKey) {
+          e.preventDefault();
+          commitInspectorIfDirty();
+          focusCell(state.selectedRow, state.selectedCol, false);
+        }
+      });
+    }
+
+    // Keyboard grid navigation + inline editing on the table region
+    const tableEl = el("data-table");
+    if (tableEl) {
+      tableEl.addEventListener("keydown", (e) => {
+        if (state.editingCell || !state.summary || state.totalView === 0) return;
+        if (
+          e.target instanceof HTMLElement &&
+          e.target.closest("input, textarea, select, button")
+        ) {
+          return;
+        }
+        if (e.ctrlKey && e.key === "Home") {
+          e.preventDefault();
+          focusCell(0, 0, true);
+        } else if (e.ctrlKey && e.key === "End") {
+          e.preventDefault();
+          focusCell(state.totalView - 1, Math.max(0, (state.summary.col_count || 1) - 1), true);
+        } else if (e.key === "ArrowDown") {
+          e.preventDefault();
+          moveFocusBy(1, 0);
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          moveFocusBy(-1, 0);
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          moveFocusBy(0, 1);
+        } else if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          moveFocusBy(0, -1);
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          focusCell(Math.max(0, state.selectedRow), 0, true);
+        } else if (e.key === "End") {
+          e.preventDefault();
+          focusCell(
+            Math.max(0, state.selectedRow),
+            Math.max(0, (state.summary.col_count || 1) - 1),
+            true,
+          );
+        } else if (e.key === "PageDown") {
+          e.preventDefault();
+          const vp = el("table-viewport");
+          const pageRows = Math.max(1, Math.floor((vp?.clientHeight || 400) / getRowHeight() - 1));
+          moveFocusBy(pageRows, 0);
+        } else if (e.key === "PageUp") {
+          e.preventDefault();
+          const vp = el("table-viewport");
+          const pageRows = Math.max(1, Math.floor((vp?.clientHeight || 400) / getRowHeight() - 1));
+          moveFocusBy(-pageRows, 0);
+        } else if ((e.key === "F2" || e.key === "Enter") && !e.ctrlKey && !e.altKey) {
+          if (state.editable && state.selectedRow >= 0 && state.selectedCol >= 0) {
+            e.preventDefault();
+            startCellEdit(state.selectedRow, state.selectedCol);
+          }
+        } else if ((e.key === "Delete" || e.key === "Backspace") && !e.ctrlKey && !e.altKey) {
+          if (state.editable && state.selectedRow >= 0 && state.selectedCol >= 0) {
+            e.preventDefault();
+            const entry = state.cache.get(state.selectedRow);
+            const cur =
+              entry && Array.isArray(entry.cells)
+                ? String(entry.cells[state.selectedCol] ?? "")
+                : "";
+            if (cur !== "") {
+              ipcSend("edit_cell", {
+                doc_version: state.docVersion,
+                query_id: state.queryId,
+                view_row: state.selectedRow,
+                col: state.selectedCol,
+                value: "",
+                move_dir: "none",
+              });
+            }
+          }
+        } else if ((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu") {
+          if (state.selectedRow >= 0 && state.selectedCol >= 0) {
+            e.preventDefault();
+            openCellContextMenu(
+              state.selectedRow,
+              state.selectedCol,
+              `cell-${state.selectedRow}-${state.selectedCol}`,
+            );
+          }
+        }
+      });
+    }
+
     // rAF-throttled virtualized scrolling + scrollend (with 100ms WebKitGTK 4.1 fallback)
     const viewport = el("table-viewport");
     if (viewport) {
@@ -1699,6 +2944,9 @@
       viewport.addEventListener(
         "scroll",
         () => {
+          if (state.editingCell) {
+            commitActiveEdit("none");
+          }
           if (!state.scrollRaf) {
             state.scrollRaf = requestAnimationFrame(onScrollFrame);
           }
@@ -1724,7 +2972,13 @@
     });
 
     CaelUI.wireGlobalShortcuts({
-      onOpen: () => ipcSend("open_dialog"),
+      onNew: () => triggerNewUntitled(),
+      onOpen: () => {
+        commitActiveEdit("none");
+        ipcSend("open_dialog");
+      },
+      onSave: () => triggerSave(false),
+      onSaveAs: () => triggerSave(true),
       onReload: () => triggerReload(),
       onFind: () => toggleFilterBar(true),
       onCommandPalette: () => openPalette(),
@@ -1735,7 +2989,21 @@
       onZoomIn: () => adjustZoom(10),
       onZoomOut: () => adjustZoom(-10),
       onZoomReset: () => setZoomPercent(100),
+      extra: (e, { inEditable, ctrl, key }) => {
+        if (inEditable || state.editingCell) return;
+        if (ctrl && !e.shiftKey && key === "z") {
+          e.preventDefault();
+          triggerUndo();
+        } else if ((ctrl && !e.shiftKey && key === "y") || (ctrl && e.shiftKey && key === "z")) {
+          e.preventDefault();
+          triggerRedo();
+        }
+      },
       onEscape: () => {
+        if (state.editingCell) {
+          cancelActiveEdit();
+          return true;
+        }
         if (CaelUI.getActivePopover()) {
           CaelUI.closeMenuPopover(true);
           return true;

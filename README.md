@@ -1,25 +1,26 @@
 # CaelCSV
 
-**A fast, single-binary offline CSV, TSV & delimited-table viewer, filterable grid, column profiler, and formula-safe exporter for Windows and Linux written in Rust.**
+**A fast, single-binary offline CSV, TSV & delimited-table viewer, spreadsheet-lite editor, column profiler, and formula-safe exporter for Windows and Linux written in Rust.**
 
-Open `.csv` and `.tsv` files directly from your file manager with responsive virtualized table rendering, numeric-aware sorting and filtering, column profiling, and formula-safe copy/export—without Electron or Node.js runtime overhead.
+Open `.csv` and `.tsv` files directly from your file manager with responsive virtualized table rendering, lazy inline editing, numeric-aware sorting and filtering, column profiling, and formula-safe copy/export—without Electron or Node.js runtime overhead.
 
 ## Highlights
 
 - **Single Portable Binary:** Pure Rust backend built on `cael-kit` (`cael-core`, `cael-shell`, `cael-ui`) using WebView2 on Windows and WebKitGTK 4.1 on Linux.
 - **100% Offline & Zero Telemetry:** Operates entirely offline with no analytics, crash reporters, or background network requests.
-- **Streaming Byte-Offset Indexer:** Handles 500,000+ row datasets smoothly with compact `Vec<u64>` logical row offsets, background sorting/filtering with monotonic `query_id` cancellation, and capped column profiling.
+- **Streaming Byte-Offset Indexer & Lazy Editing:** Opens 500,000+ row datasets smoothly in automatic read-only fast mode (`Vec<u64>` logical row offsets, background sorting/filtering with monotonic `query_id` cancellation, capped column profiling). Files `<= 25 MB` and `<= 50,000` rows (without lossy parse recovery) materialize lazily on first edit—or from scratch via **New Empty CSV** (`Ctrl+N`)—with zero overhead when viewing.
+- **Spreadsheet-Lite Editing:** Inline grid cell editing (`Enter`/`F2`/double-click; automatic multiline `<textarea>` when a cell contains newlines), editable cell inspector, insert/delete row, insert/delete/rename column, bounded delta-based Undo/Redo (`Ctrl+Z`/`Ctrl+Y`, 200 entries / 16 MiB), coherent filter/sort/profile updates, dirty indicators (`●`), unsaved-changes confirmations, and non-destructive external-change conflict banners.
 - **Hostile-Input Hardened:** Gracefully recovers from ragged rows, multiline quoted fields, doubled quotes, CRLF/BOM encodings, invalid UTF-8 sequences, formula injection payloads, and Unicode BiDi spoofing.
-- **Accessible & Themeable Chrome:** Built on the CaelApps 12-theme pack (WCAG 2.1 AA contrast), semantic sortable table headers, keyboard-first navigation, Command Palette (`Ctrl+K`), opt-in RAM metrics, and Windows Forced Colors support.
+- **Accessible & Themeable Chrome:** Built on the CaelApps 12-theme pack (WCAG 2.1 AA contrast), semantic `role="grid"` table with roving `tabIndex` and `aria-sort` headers, keyboard-first navigation, Command Palette (`Ctrl+K`), opt-in RAM metrics, and Windows Forced Colors support.
 
 ## Security Model
 
 CaelCSV treats every opened CSV/TSV file as untrusted input:
 
-1. **Formula Injection Neutralization:** Spreadsheet-active prefixes (`=`, `+`, `-`, `@`, and leading whitespace/tab/CR/LF prefixes such as `\t=1` or `\r=HYPERLINK(...)`) are displayed as literal text and neutralized with a leading `'` on safe copy and CSV export.
+1. **Formula Injection Awareness & Neutralization:** Spreadsheet-active prefixes (`=`, `+`, `-`, `@`, fullwidth equivalents, and leading whitespace/control/BOM/ZWSP prefixes such as `\t=1` or `\r=HYPERLINK(...)`) are displayed as literal text, flagged with a non-blocking badge (and toast for non-numeric triggers) during editing, saved faithfully on normal Save, and strictly neutralized with a leading `'` on Safe Copy and Export Filtered CSV.
 2. **Strict CSP & DOM Isolation:** Every render uses a fresh 128-bit cryptographic CSP nonce (`default-src 'none'; script-src 'nonce-<nonce>'; connect-src 'none'; frame-src 'none'; object-src 'none'`), cell text is rendered via `textContent` (never untrusted HTML), boot JSON escapes script breakouts (`</script><script>`), and Unicode BiDi control characters (`U+202E`, `U+2066`–`U+2069`) are stripped from displayed labels and diagnostics.
 3. **UNC, Symlink & Device Path Blocking:** UNC network shares (`\\server\share\...`, `//server/share/...`), NTFS alternate data streams, disallowed symlinks/reparse points, and raw device paths (`\\?\GLOBALROOT\...`, `\\.\...`) are rejected before filesystem canonicalization or opening.
-4. **Malformed Encoding & Size Guards:** Files are bounded to 256 MB, single fields to 4 MB, and column counts to 4,096; unclosed quotes, ragged column counts, and invalid UTF-8 byte sequences are handled gracefully with explicit status-bar warnings and atomic same-directory exports.
+4. **Malformed Encoding, Size Guards & Atomic Lossless Save:** Files are bounded to 256 MB, single fields to 4 MB, and column counts to 4,096; unclosed quotes, ragged column counts, and invalid UTF-8 byte sequences are handled gracefully in automatic read-only mode with explicit status-bar warnings. Editable files preserve original delimiter, UTF-8 BOM, record terminators (`CRLF`/`LF`/`CR`), and embedded multiline newlines via atomic writes (`cael_core::storage::atomic_write_file`) with UNC, device, ADS, reserved Windows name, symlink, and parent-directory confinement.
 5. **Owner-Only Single-Instance IPC:** Windows named pipes enforce `PIPE_REJECT_REMOTE_CLIENTS` and the current user's SID; Linux Unix domain sockets are placed under `$XDG_RUNTIME_DIR` with `0600` permissions.
 
 ## Installation & Usage
@@ -53,8 +54,18 @@ caelcsv [OPTIONS] [FILE]
 
 | Shortcut | Action |
 | --- | --- |
+| `Ctrl+N` | New empty CSV |
 | `Ctrl+O` | Open CSV/TSV file… |
+| `Ctrl+S` | Save current file |
+| `Ctrl+Shift+S` | Save As… |
 | `Ctrl+R` / `F5` | Reload current file |
+| `Ctrl+Z` | Undo last edit |
+| `Ctrl+Y` / `Ctrl+Shift+Z` | Redo edit |
+| `Enter` / `F2` | Edit focused cell inline (commits & moves down on `Enter`; `Shift+Enter` for newline in multiline cells) |
+| `Tab` / `Shift+Tab` | Commit cell edit & move right / left |
+| `Delete` / `Backspace` | Clear focused cell value (undoable) |
+| Arrows / `Home` / `End` / `PageUp` / `PageDown` | Navigate grid cells (`Ctrl+Home` / `Ctrl+End` jump to table start / end) |
+| `Shift+F10` | Open cell context menu |
 | `Ctrl+F` | Toggle filter bar |
 | `Ctrl+K` | Open Command Palette |
 | `Ctrl+,` | Open Preferences… |
@@ -62,7 +73,7 @@ caelcsv [OPTIONS] [FILE]
 | `Ctrl+Shift+P` | Toggle Always on Top |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom table font in / out / reset |
 | `F11` | Toggle Fullscreen |
-| `Esc` | Close modal, palette, or filter bar |
+| `Esc` | Cancel cell edit, or close modal, palette, or filter bar |
 
 ## Building from Source
 

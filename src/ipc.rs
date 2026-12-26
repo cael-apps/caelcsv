@@ -1,7 +1,7 @@
 use serde::Deserialize;
 
-/// Maximum accepted size for a single incoming IPC JSON message (64 KiB).
-pub const MAX_IPC_MESSAGE_BYTES: usize = 64 * 1024;
+/// Maximum accepted size for a single incoming IPC JSON message (256 KiB).
+pub const MAX_IPC_MESSAGE_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -84,6 +84,60 @@ pub enum IncomingMessage {
         choice: String,
     },
     ToggleFullscreen,
+    NewUntitled,
+    Save {
+        doc_version: u64,
+    },
+    SaveAs {
+        doc_version: u64,
+    },
+    EditCell {
+        doc_version: u64,
+        query_id: u64,
+        view_row: usize,
+        col: usize,
+        value: String,
+        #[serde(default)]
+        move_dir: Option<String>,
+    },
+    InsertRow {
+        doc_version: u64,
+        query_id: u64,
+        #[serde(default)]
+        view_row: Option<usize>,
+        position: String,
+    },
+    DeleteRow {
+        doc_version: u64,
+        query_id: u64,
+        view_row: usize,
+    },
+    InsertColumn {
+        doc_version: u64,
+        col: usize,
+        position: String,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    DeleteColumn {
+        doc_version: u64,
+        col: usize,
+    },
+    RenameColumn {
+        doc_version: u64,
+        col: usize,
+        name: String,
+    },
+    Undo {
+        doc_version: u64,
+    },
+    Redo {
+        doc_version: u64,
+    },
+    ResolveConflict {
+        doc_version: u64,
+        resolution: String,
+    },
 }
 
 /// Parses an incoming IPC JSON message after enforcing `MAX_IPC_MESSAGE_BYTES`.
@@ -182,6 +236,91 @@ mod tests {
         assert!(matches!(
             parse_ipc_message(r#"{"action":"reveal_current_file","doc_version":3}"#),
             Some(IncomingMessage::RevealCurrentFile { doc_version: 3 })
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"new_untitled"}"#),
+            Some(IncomingMessage::NewUntitled)
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"save","doc_version":4}"#),
+            Some(IncomingMessage::Save { doc_version: 4 })
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"save_as","doc_version":4}"#),
+            Some(IncomingMessage::SaveAs { doc_version: 4 })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"edit_cell","doc_version":4,"query_id":1,"view_row":2,"col":3,"value":"hi","move_dir":"down"}"#
+            ),
+            Some(IncomingMessage::EditCell {
+                doc_version: 4,
+                query_id: 1,
+                view_row: 2,
+                col: 3,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"insert_row","doc_version":4,"query_id":0,"view_row":1,"position":"below"}"#
+            ),
+            Some(IncomingMessage::InsertRow {
+                doc_version: 4,
+                view_row: Some(1),
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"delete_row","doc_version":4,"query_id":0,"view_row":1}"#
+            ),
+            Some(IncomingMessage::DeleteRow {
+                doc_version: 4,
+                view_row: 1,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"insert_column","doc_version":4,"col":0,"position":"right","name":"Notes"}"#
+            ),
+            Some(IncomingMessage::InsertColumn {
+                doc_version: 4,
+                col: 0,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"delete_column","doc_version":4,"col":2}"#),
+            Some(IncomingMessage::DeleteColumn {
+                doc_version: 4,
+                col: 2
+            })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"rename_column","doc_version":4,"col":1,"name":"Title"}"#
+            ),
+            Some(IncomingMessage::RenameColumn {
+                doc_version: 4,
+                col: 1,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"undo","doc_version":4}"#),
+            Some(IncomingMessage::Undo { doc_version: 4 })
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"redo","doc_version":4}"#),
+            Some(IncomingMessage::Redo { doc_version: 4 })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"resolve_conflict","doc_version":4,"resolution":"keep"}"#
+            ),
+            Some(IncomingMessage::ResolveConflict { doc_version: 4, .. })
         ));
 
         let pad = "x".repeat(MAX_IPC_MESSAGE_BYTES);

@@ -2,9 +2,11 @@
 
 use cael_core::metrics::sample_memory_metrics;
 use cael_core::single_instance;
+use cael_core::storage::{compute_fingerprint, fingerprint_file, ContentFingerprint};
 use cael_core::themes;
 use cael_core::updater;
 use cael_core::util::{canonical_local_regular_file, strip_bidi_controls};
+use cael_core::watcher::{is_self_save, FileWatcher};
 use cael_core::windows_assoc;
 #[cfg(target_os = "windows")]
 use cael_shell::appearance::effective_dark;
@@ -24,8 +26,15 @@ use cael_shell::window::{
 };
 use cael_ui::get_asset;
 use caelcsv::config::CaelCsvConfig;
-use caelcsv::engine::{parse_delimiter_choice, CsvDocument, CsvError, QueryParams, MAX_ROW_SLICE};
-use caelcsv::export::{export_filtered_csv_default, format_safe_cell, format_safe_csv_row};
+use caelcsv::editor::{save_bytes_to_target, ColumnShift, EditableTable, UndoRedoKind};
+use caelcsv::engine::{
+    parse_delimiter_choice, CsvDocument, CsvError, DocumentSummary, QueryParams,
+    MAX_EDITABLE_BYTES, MAX_FILE_BYTES, MAX_ROW_SLICE,
+};
+use caelcsv::export::{
+    export_filtered_csv_default, export_rows_as_safe_csv, format_delimited_row, format_safe_cell,
+    format_safe_csv_row, is_formula_injection_risk, is_non_numeric_formula_risk,
+};
 use caelcsv::html::{build_index_html, HtmlShellParams};
 use caelcsv::ipc::{
     is_same_app_origin, normalize_asset_path, parse_ipc_message, IncomingMessage,
@@ -35,7 +44,7 @@ use caelcsv::{APP_META, APP_VERSION};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -50,6 +59,146 @@ const APP_CSS: &str = include_str!("../assets/app.css");
 const APP_JS: &str = include_str!("../assets/app.js");
 const ICON_64_RGBA: &[u8] = include_bytes!("../assets/icon_64.rgba");
 const ICON_128_PNG: &[u8] = include_bytes!("../assets/icon-128.png");
+
+#[derive(Clone)]
+enum DocumentBacking {
+    Indexed(Arc<CsvDocument>),
+    Editable(Arc<RwLock<EditableTable>>),
+}
+
+impl DocumentBacking {
+    fn data_row_count(&self) -> usize {
+        match self {
+            DocumentBacking::Indexed(doc) => doc.data_row_count(),
+            DocumentBacking::Editable(t) => {
+                t.read().unwrap_or_else(|e| e.into_inner()).data_row_count()
+            }
+        }
+    }
+
+    fn row_slice(&self, start: usize, count: usize) -> Vec<Vec<String>> {
+        match self {
+            DocumentBacking::Indexed(doc) => doc.row_slice(start, count).unwrap_or_default(),
+            DocumentBacking::Editable(t) => t
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .row_slice(start, count),
+        }
+    }
+
+    fn read_data_rows_by_indices(&self, indices: &[u32]) -> Vec<Vec<String>> {
+        match self {
+            DocumentBacking::Indexed(doc) => {
+                doc.read_data_rows_by_indices(indices).unwrap_or_default()
+            }
+            DocumentBacking::Editable(t) => t
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .read_data_rows_by_indices(indices),
+        }
+    }
+
+    fn get_data_row(&self, data_row: usize) -> Option<Vec<String>> {
+        match self {
+            DocumentBacking::Indexed(doc) => doc.get_data_row(data_row).ok().flatten(),
+            DocumentBacking::Editable(t) => t
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_data_row(data_row),
+        }
+    }
+
+    fn query(
+        &self,
+        params: &QueryParams,
+        cancel: &AtomicU64,
+        query_id: u64,
+    ) -> Result<Option<Vec<u32>>, CsvError> {
+        match self {
+            DocumentBacking::Indexed(doc) => doc.query(params, cancel, query_id),
+            DocumentBacking::Editable(t) => t
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .query(params, cancel, query_id),
+        }
+    }
+
+    fn profile_columns(
+        &self,
+        cancel: &AtomicU64,
+        profile_id: u64,
+    ) -> Result<caelcsv::engine::TableProfile, CsvError> {
+        match self {
+            DocumentBacking::Indexed(doc) => doc.profile_columns(cancel, profile_id),
+            DocumentBacking::Editable(t) => t
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .profile_columns(cancel, profile_id),
+        }
+    }
+
+    fn is_dirty(&self) -> bool {
+        match self {
+            DocumentBacking::Indexed(_) => false,
+            DocumentBacking::Editable(t) => t.read().unwrap_or_else(|e| e.into_inner()).is_dirty(),
+        }
+    }
+
+    fn is_untitled(&self) -> bool {
+        match self {
+            DocumentBacking::Indexed(_) => false,
+            DocumentBacking::Editable(t) => {
+                t.read().unwrap_or_else(|e| e.into_inner()).is_untitled()
+            }
+        }
+    }
+
+    fn is_editable(&self) -> bool {
+        match self {
+            DocumentBacking::Indexed(doc) => doc.read_only_reason().is_none(),
+            DocumentBacking::Editable(_) => true,
+        }
+    }
+
+    fn delimiter(&self) -> u8 {
+        match self {
+            DocumentBacking::Indexed(doc) => doc.delimiter,
+            DocumentBacking::Editable(t) => t.read().unwrap_or_else(|e| e.into_inner()).delimiter,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum DeferredAction {
+    NewUntitled,
+    OpenDialog,
+    OpenPath(PathBuf),
+    ExternalOpen(PathBuf),
+    Reload,
+    SetDelimiter(Option<u8>),
+    SetHasHeader(bool),
+    CloseWindow,
+}
+
+#[derive(Debug, Clone)]
+enum PendingAction {
+    OpenExternalUrl(String),
+    UnsavedThen(DeferredAction),
+}
+
+#[derive(Debug, Clone)]
+struct PendingFocus {
+    data_idx: usize,
+    col: Option<usize>,
+    move_dir: Option<String>,
+}
+
+enum DiskCheckOutcome {
+    Missing,
+    Fingerprint(ContentFingerprint),
+    LargeFileChanged,
+    Error,
+}
 
 enum UserEvent {
     Ipc(String),
@@ -73,7 +222,14 @@ enum UserEvent {
         doc_version: u64,
         result: Result<PathBuf, String>,
     },
+    FileChangedOnDisk(PathBuf),
+    DiskCheckFinished {
+        doc_version: u64,
+        path: PathBuf,
+        outcome: DiskCheckOutcome,
+    },
     CloseRequested,
+    ForceClose,
 }
 
 struct CliArgs {
@@ -151,6 +307,46 @@ fn parse_cli() -> CliOutcome {
     })
 }
 
+fn sanitize_display_filename(name: &str) -> String {
+    strip_bidi_controls(name)
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(*c, '\u{2028}' | '\u{2029}'))
+        .collect()
+}
+
+fn shift_col_index(col: Option<usize>, shift: ColumnShift) -> Option<usize> {
+    let c = col?;
+    match shift {
+        ColumnShift::Inserted(idx) => {
+            if c >= idx {
+                Some(c + 1)
+            } else {
+                Some(c)
+            }
+        }
+        ColumnShift::Deleted(idx) => {
+            if c == idx {
+                None
+            } else if c > idx {
+                Some(c - 1)
+            } else {
+                Some(c)
+            }
+        }
+    }
+}
+
+fn delimiter_override_str(delim: Option<u8>) -> &'static str {
+    match delim {
+        None => "auto",
+        Some(b',') => ",",
+        Some(b'\t') => "tab",
+        Some(b';') => ";",
+        Some(b'|') => "|",
+        Some(_) => "auto",
+    }
+}
+
 struct AppState {
     cfg: CaelCsvConfig,
     cfg_writer: DebouncedConfigWriter<CaelCsvConfig>,
@@ -158,14 +354,21 @@ struct AppState {
     active_load_id: Arc<AtomicU64>,
     active_query_id: Arc<AtomicU64>,
     active_profile_id: Arc<AtomicU64>,
-    current_doc: Option<Arc<CsvDocument>>,
+    current_doc: Option<DocumentBacking>,
     current_path: Option<PathBuf>,
+    current_display_name: String,
     delimiter_override: Option<u8>,
     has_header: bool,
     filtered_indices: Option<Arc<Vec<u32>>>,
     last_query_id: u64,
+    last_query_params: QueryParams,
+    pending_focus_target: Option<PendingFocus>,
     pending_cli_path: Option<PathBuf>,
-    pending_dialogs: PendingDialogGuard<String>,
+    pending_dialogs: PendingDialogGuard<PendingAction>,
+    watcher: Option<FileWatcher>,
+    last_saved_fp: Option<ContentFingerprint>,
+    external_conflict: bool,
+    external_missing: bool,
     ui_ready: bool,
 }
 
@@ -259,6 +462,374 @@ impl AppState {
         }
     }
 
+    fn is_dirty(&self) -> bool {
+        self.current_doc
+            .as_ref()
+            .is_some_and(DocumentBacking::is_dirty)
+    }
+
+    fn is_untitled(&self) -> bool {
+        self.current_doc
+            .as_ref()
+            .is_some_and(DocumentBacking::is_untitled)
+    }
+
+    fn is_editable(&self) -> bool {
+        self.current_doc
+            .as_ref()
+            .is_some_and(DocumentBacking::is_editable)
+    }
+
+    fn update_window_title(&self, window: &Window) {
+        if self.current_doc.is_none() && self.current_path.is_none() {
+            window.set_title(APP_META.display_name);
+            return;
+        }
+        let name = if self.current_display_name.is_empty() {
+            "table.csv"
+        } else {
+            &self.current_display_name
+        };
+        if self.is_dirty() {
+            window.set_title(&format!("● {name} - {}", APP_META.display_name));
+        } else {
+            window.set_title(&format!("{} - {name}", APP_META.display_name));
+        }
+    }
+
+    fn clear_conflict(&mut self, webview: &WebView) {
+        if self.external_conflict || self.external_missing {
+            self.external_conflict = false;
+            self.external_missing = false;
+            self.emit(
+                webview,
+                "external_conflict",
+                &json!({ "conflict": false, "missing": false, "read_only_reload": false }),
+            );
+        }
+    }
+
+    fn ensure_editable(&mut self, webview: &WebView) -> Option<Arc<RwLock<EditableTable>>> {
+        match self.current_doc.clone()? {
+            DocumentBacking::Editable(t) => Some(t),
+            DocumentBacking::Indexed(doc) => {
+                if let Some(reason) = doc.read_only_reason() {
+                    self.emit_notice(
+                        webview,
+                        "warning",
+                        "Read-Only File",
+                        &format!("This file cannot be edited: {reason}."),
+                    );
+                    return None;
+                }
+                match EditableTable::from_document(&doc) {
+                    Ok(table) => {
+                        let arc = Arc::new(RwLock::new(table));
+                        // Drop the indexed CsvDocument (and its OS read handle) immediately.
+                        self.current_doc = Some(DocumentBacking::Editable(Arc::clone(&arc)));
+                        Some(arc)
+                    }
+                    Err(err) => {
+                        self.emit_error(webview, "Cannot Edit File", &err.to_string(), None);
+                        None
+                    }
+                }
+            }
+        }
+    }
+
+    fn start_untitled(&mut self, window: &Window, webview: &WebView) {
+        self.doc_version = self.doc_version.wrapping_add(1).max(1);
+        let version = self.doc_version;
+        self.active_load_id.store(version, Ordering::Relaxed);
+        self.active_query_id.fetch_add(1, Ordering::Relaxed);
+        self.active_profile_id.fetch_add(1, Ordering::Relaxed);
+        self.pending_dialogs.clear();
+
+        if let Some(w) = self.watcher.as_mut() {
+            w.clear();
+        }
+        self.last_saved_fp = None;
+        self.external_conflict = false;
+        self.external_missing = false;
+        self.delimiter_override = None;
+        self.has_header = self.cfg.has_header_default;
+        self.current_path = None;
+        self.filtered_indices = None;
+        self.last_query_id = 0;
+        self.last_query_params = QueryParams::default();
+        self.pending_focus_target = None;
+
+        let table = EditableTable::new_untitled(b',', self.has_header);
+        let summary = table.summary();
+        self.current_display_name = summary.display_name.clone();
+        self.current_doc = Some(DocumentBacking::Editable(Arc::new(RwLock::new(table))));
+        self.update_window_title(window);
+
+        self.emit(
+            webview,
+            "external_conflict",
+            &json!({ "conflict": false, "missing": false, "read_only_reload": false }),
+        );
+        self.emit(
+            webview,
+            "doc_loaded",
+            &json!({
+                "doc_version": version,
+                "query_id": 0,
+                "delimiter_override": "auto",
+                "summary": summary,
+            }),
+        );
+    }
+
+    fn save_document(
+        &mut self,
+        window: &Window,
+        webview: &WebView,
+        save_as: bool,
+    ) -> Result<bool, String> {
+        let Some(table_arc) = self.ensure_editable(webview) else {
+            return Ok(false);
+        };
+
+        let (bytes, existing_path, expected_parent, default_ext, suggested_name) = {
+            let t = table_arc.read().unwrap_or_else(|e| e.into_inner());
+            let bytes = t
+                .serialize_bytes()
+                .map_err(|e| strip_bidi_controls(&e.to_string()))?;
+            let ext = t.default_extension().to_string();
+            let suggested = t
+                .path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .map(strip_bidi_controls)
+                .unwrap_or_else(|| format!("untitled.{ext}"));
+            (
+                bytes,
+                t.path.clone(),
+                t.expected_parent.clone(),
+                ext,
+                suggested,
+            )
+        };
+
+        let (target_path, exp_parent, is_save_as_mode) = match existing_path {
+            Some(path) if !save_as => (path, expected_parent, false),
+            _ => {
+                let picked = rfd::FileDialog::new()
+                    .set_title("Save CSV / TSV File")
+                    .set_file_name(&suggested_name)
+                    .add_filter("Delimited Tables", &["csv", "tsv", "txt"])
+                    .add_filter("All Files", &["*"])
+                    .save_file();
+                let Some(path) = picked else {
+                    return Ok(false);
+                };
+                (path, None, true)
+            }
+        };
+
+        // Pre-arm self-save fingerprint BEFORE writing so the file watcher never races.
+        let prev_fp = self.last_saved_fp;
+        let pre_fp = compute_fingerprint(&bytes);
+        self.last_saved_fp = Some(pre_fp);
+
+        match save_bytes_to_target(
+            &bytes,
+            &target_path,
+            exp_parent.as_deref(),
+            is_save_as_mode,
+            &default_ext,
+        ) {
+            Ok((written_path, fp)) => {
+                self.last_saved_fp = Some(fp);
+                let byte_len = bytes.len() as u64;
+                let summary = {
+                    let mut t = table_arc.write().unwrap_or_else(|e| e.into_inner());
+                    t.mark_saved_at(written_path.clone(), byte_len);
+                    t.summary()
+                };
+                let path_changed = self.current_path.as_deref() != Some(written_path.as_path());
+                self.current_path = Some(written_path.clone());
+                self.current_display_name = summary.display_name.clone();
+                if path_changed {
+                    if let Some(w) = self.watcher.as_mut() {
+                        let _ = w.watch(&written_path);
+                    }
+                }
+                self.clear_conflict(webview);
+                self.record_recent(webview, &written_path);
+                self.update_window_title(window);
+                self.emit(
+                    webview,
+                    "doc_saved",
+                    &json!({
+                        "doc_version": self.doc_version,
+                        "summary": summary,
+                    }),
+                );
+                self.emit(
+                    webview,
+                    "toast",
+                    &json!({ "message": format!("Saved {}.", summary.display_name) }),
+                );
+                Ok(true)
+            }
+            Err(err) => {
+                self.last_saved_fp = prev_fp;
+                let msg = strip_bidi_controls(&err.to_string());
+                self.emit_error(webview, "Save Failed", &msg, None);
+                Err(msg)
+            }
+        }
+    }
+
+    fn guard_dirty_then(
+        &mut self,
+        proxy: &EventLoopProxy<UserEvent>,
+        window: &Window,
+        webview: &WebView,
+        action: DeferredAction,
+    ) {
+        if !self.is_dirty() {
+            self.execute_deferred_action(proxy, window, webview, action);
+            return;
+        }
+        let closing = matches!(action, DeferredAction::CloseWindow);
+        let id = self.pending_dialogs.alloc_id();
+        self.pending_dialogs
+            .set(id, self.doc_version, 0, PendingAction::UnsavedThen(action));
+        let name = if self.current_display_name.is_empty() {
+            "Untitled.csv"
+        } else {
+            &self.current_display_name
+        };
+        let spec = AppDialogSpec::unsaved_changes(id, name, closing);
+        self.emit(webview, "app_dialog", &json!(spec));
+    }
+
+    fn execute_deferred_action(
+        &mut self,
+        proxy: &EventLoopProxy<UserEvent>,
+        window: &Window,
+        webview: &WebView,
+        action: DeferredAction,
+    ) {
+        match action {
+            DeferredAction::NewUntitled => {
+                self.start_untitled(window, webview);
+            }
+            DeferredAction::OpenDialog => {
+                if let Some(picked) = rfd::FileDialog::new()
+                    .set_title("Open CSV / TSV File")
+                    .add_filter("Delimited Tables", &["csv", "tsv", "txt"])
+                    .add_filter("All Files", &["*"])
+                    .pick_file()
+                {
+                    let has_header = self.cfg.has_header_default;
+                    self.start_load(proxy, webview, window, picked, None, has_header);
+                }
+            }
+            DeferredAction::OpenPath(path) | DeferredAction::ExternalOpen(path) => {
+                let has_header = self.cfg.has_header_default;
+                self.start_load(proxy, webview, window, path, None, has_header);
+            }
+            DeferredAction::Reload => {
+                if let Some(path) = self.current_path.clone() {
+                    self.start_load(
+                        proxy,
+                        webview,
+                        window,
+                        path,
+                        self.delimiter_override,
+                        self.has_header,
+                    );
+                }
+            }
+            DeferredAction::SetDelimiter(delim_override) => {
+                if let Some(path) = self.current_path.clone() {
+                    self.start_load(
+                        proxy,
+                        webview,
+                        window,
+                        path,
+                        delim_override,
+                        self.has_header,
+                    );
+                }
+            }
+            DeferredAction::SetHasHeader(has_header) => {
+                if let Some(path) = self.current_path.clone() {
+                    self.start_load(
+                        proxy,
+                        webview,
+                        window,
+                        path,
+                        self.delimiter_override,
+                        has_header,
+                    );
+                }
+            }
+            DeferredAction::CloseWindow => {
+                let _ = proxy.send_event(UserEvent::ForceClose);
+            }
+        }
+    }
+
+    fn apply_column_shift_to_query(&mut self, shift: ColumnShift) {
+        self.last_query_params.filter_column =
+            shift_col_index(self.last_query_params.filter_column, shift);
+        self.last_query_params.sort_column =
+            shift_col_index(self.last_query_params.sort_column, shift);
+    }
+
+    fn trigger_internal_requery(
+        &mut self,
+        proxy: &EventLoopProxy<UserEvent>,
+        webview: &WebView,
+        focus: Option<PendingFocus>,
+    ) {
+        self.last_query_id = self.last_query_id.wrapping_add(1).max(1);
+        let qid = self.last_query_id;
+        let params = self.last_query_params.clone();
+        self.pending_focus_target = focus;
+        self.start_query(proxy, webview, self.doc_version, qid, params);
+    }
+
+    fn emit_table_mutated(
+        &self,
+        window: &Window,
+        webview: &WebView,
+        kind: &str,
+        summary: &DocumentSummary,
+        focus_view_row: Option<usize>,
+        focus_col: Option<usize>,
+    ) {
+        self.update_window_title(window);
+        let total_view = self
+            .filtered_indices
+            .as_ref()
+            .map_or(summary.data_row_count, |v| v.len());
+        self.emit(
+            webview,
+            "table_mutated",
+            &json!({
+                "doc_version": self.doc_version,
+                "query_id": self.last_query_id,
+                "kind": kind,
+                "total_view": total_view,
+                "focus_view_row": focus_view_row,
+                "focus_col": focus_col,
+                "filter_column": self.last_query_params.filter_column,
+                "sort_column": self.last_query_params.sort_column,
+                "sort_desc": self.last_query_params.sort_desc,
+                "summary": summary,
+            }),
+        );
+    }
+
     fn start_load(
         &mut self,
         proxy: &EventLoopProxy<UserEvent>,
@@ -283,25 +854,32 @@ impl AppState {
         self.active_load_id.store(version, Ordering::Relaxed);
         self.active_query_id.fetch_add(1, Ordering::Relaxed);
         self.active_profile_id.fetch_add(1, Ordering::Relaxed);
+        self.pending_dialogs.clear();
         self.delimiter_override = delimiter_override;
         self.has_header = has_header;
         self.current_path = Some(path.clone());
         self.filtered_indices = None;
         self.last_query_id = 0;
+        self.last_query_params = QueryParams::default();
+        self.pending_focus_target = None;
+        self.external_conflict = false;
+        self.external_missing = false;
+        self.last_saved_fp = None;
 
         let display_name = path
             .file_name()
             .and_then(|s| s.to_str())
-            .map(|s| {
-                strip_bidi_controls(s)
-                    .chars()
-                    .filter(|c| !c.is_control() && !matches!(*c, '\u{2028}' | '\u{2029}'))
-                    .collect::<String>()
-            })
+            .map(sanitize_display_filename)
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "table.csv".to_string());
+        self.current_display_name = display_name.clone();
         window.set_title(&format!("{} - {display_name}", APP_META.display_name));
 
+        self.emit(
+            webview,
+            "external_conflict",
+            &json!({ "conflict": false, "missing": false, "read_only_reload": false }),
+        );
         self.emit(
             webview,
             "load_started",
@@ -347,10 +925,16 @@ impl AppState {
         };
         self.active_query_id.store(query_id, Ordering::Relaxed);
         self.last_query_id = query_id;
+        self.last_query_params = params.clone();
 
         if params.is_identity() {
             self.filtered_indices = None;
             let count = doc.data_row_count();
+            let focus = self.pending_focus_target.take();
+            let (focus_view_row, focus_col, move_dir) = match focus {
+                Some(pf) if pf.data_idx < count => (Some(pf.data_idx), pf.col, pf.move_dir),
+                _ => (None, None, None),
+            };
             self.emit(
                 webview,
                 "query_ready",
@@ -359,6 +943,14 @@ impl AppState {
                     "query_id": query_id,
                     "filtered_count": count,
                     "total_count": count,
+                    "preserve_scroll": focus_view_row.is_some(),
+                    "focus_view_row": focus_view_row,
+                    "focus_col": focus_col,
+                    "move_dir": move_dir,
+                    "row_hidden_by_filter": false,
+                    "filter_column": self.last_query_params.filter_column,
+                    "sort_column": self.last_query_params.sort_column,
+                    "sort_desc": self.last_query_params.sort_desc,
                 }),
             );
             return;
@@ -409,14 +1001,14 @@ impl AppState {
                     (Vec::new(), Vec::new(), total)
                 } else {
                     let slice = &indices[start..end];
-                    let data = doc.read_data_rows_by_indices(slice).unwrap_or_default();
+                    let data = doc.read_data_rows_by_indices(slice);
                     let nums: Vec<usize> = slice.iter().map(|&i| i as usize + 1).collect();
                     (data, nums, total)
                 }
             }
             None => {
                 let total = doc.data_row_count();
-                let data = doc.row_slice(start, clamped_count).unwrap_or_default();
+                let data = doc.row_slice(start, clamped_count);
                 let nums: Vec<usize> = (start..start + data.len()).map(|i| i + 1).collect();
                 (data, nums, total)
             }
@@ -436,12 +1028,16 @@ impl AppState {
         );
     }
 
-    fn get_view_row(&self, doc: &CsvDocument, view_row: usize) -> Option<Vec<String>> {
-        let data_idx = match self.filtered_indices.as_ref() {
-            Some(indices) => *indices.get(view_row)? as usize,
-            None => view_row,
-        };
-        doc.get_data_row(data_idx).ok().flatten()
+    fn map_view_to_data_row(&self, view_row: usize) -> Option<usize> {
+        match self.filtered_indices.as_ref() {
+            Some(indices) => indices.get(view_row).map(|&i| i as usize),
+            None => Some(view_row),
+        }
+    }
+
+    fn get_view_row(&self, doc: &DocumentBacking, view_row: usize) -> Option<Vec<String>> {
+        let data_idx = self.map_view_to_data_row(view_row)?;
+        doc.get_data_row(data_idx)
     }
 
     fn record_recent(&mut self, webview: &WebView, path: &Path) {
@@ -484,39 +1080,32 @@ impl AppState {
                 }
             }
             IncomingMessage::OpenDialog => {
-                if let Some(picked) = rfd::FileDialog::new()
-                    .set_title("Open CSV / TSV File")
-                    .add_filter("Delimited Tables", &["csv", "tsv", "txt"])
-                    .add_filter("All Files", &["*"])
-                    .pick_file()
-                {
-                    let has_header = self.cfg.has_header_default;
-                    self.start_load(proxy, webview, window, picked, None, has_header);
-                }
+                self.guard_dirty_then(proxy, window, webview, DeferredAction::OpenDialog);
             }
             IncomingMessage::OpenPath { path } => {
-                let has_header = self.cfg.has_header_default;
-                self.start_load(
+                self.guard_dirty_then(
                     proxy,
-                    webview,
                     window,
-                    PathBuf::from(path),
-                    None,
-                    has_header,
+                    webview,
+                    DeferredAction::OpenPath(PathBuf::from(path)),
                 );
             }
-            IncomingMessage::Reload { doc_version } => {
+            IncomingMessage::NewUntitled => {
+                self.guard_dirty_then(proxy, window, webview, DeferredAction::NewUntitled);
+            }
+            IncomingMessage::Save { doc_version } => {
                 if doc_version == self.doc_version {
-                    if let Some(path) = self.current_path.clone() {
-                        self.start_load(
-                            proxy,
-                            webview,
-                            window,
-                            path,
-                            self.delimiter_override,
-                            self.has_header,
-                        );
-                    }
+                    let _ = self.save_document(window, webview, false);
+                }
+            }
+            IncomingMessage::SaveAs { doc_version } => {
+                if doc_version == self.doc_version {
+                    let _ = self.save_document(window, webview, true);
+                }
+            }
+            IncomingMessage::Reload { doc_version } => {
+                if doc_version == self.doc_version && self.current_path.is_some() {
+                    self.guard_dirty_then(proxy, window, webview, DeferredAction::Reload);
                 }
             }
             IncomingMessage::SetDelimiter {
@@ -524,19 +1113,36 @@ impl AppState {
                 delimiter,
             } => {
                 if doc_version == self.doc_version {
-                    if let Some(path) = self.current_path.clone() {
-                        let delim_override = if delimiter == "auto" {
-                            None
-                        } else {
-                            parse_delimiter_choice(&delimiter)
-                        };
-                        self.start_load(
+                    let delim_override = if delimiter == "auto" {
+                        None
+                    } else {
+                        parse_delimiter_choice(&delimiter)
+                    };
+                    if self.is_untitled() {
+                        if let Some(DocumentBacking::Editable(t_arc)) = self.current_doc.clone() {
+                            let new_delim = delim_override.unwrap_or(b',');
+                            let summary = {
+                                let mut t = t_arc.write().unwrap_or_else(|e| e.into_inner());
+                                t.delimiter = new_delim;
+                                t.summary()
+                            };
+                            self.delimiter_override = delim_override;
+                            self.current_display_name = summary.display_name.clone();
+                            self.emit_table_mutated(
+                                window,
+                                webview,
+                                "delimiter",
+                                &summary,
+                                None,
+                                None,
+                            );
+                        }
+                    } else if self.current_path.is_some() {
+                        self.guard_dirty_then(
                             proxy,
-                            webview,
                             window,
-                            path,
-                            delim_override,
-                            self.has_header,
+                            webview,
+                            DeferredAction::SetDelimiter(delim_override),
                         );
                     }
                 }
@@ -546,14 +1152,34 @@ impl AppState {
                 has_header,
             } => {
                 if doc_version == self.doc_version {
-                    if let Some(path) = self.current_path.clone() {
-                        self.start_load(
+                    if self.is_untitled() {
+                        if let Some(DocumentBacking::Editable(t_arc)) = self.current_doc.clone() {
+                            let (changed, summary) = {
+                                let mut t = t_arc.write().unwrap_or_else(|e| e.into_inner());
+                                let ch = t.toggle_has_header_in_memory(has_header);
+                                (ch, t.summary())
+                            };
+                            if changed {
+                                self.has_header = has_header;
+                                self.emit_table_mutated(
+                                    window,
+                                    webview,
+                                    "header_toggle",
+                                    &summary,
+                                    None,
+                                    None,
+                                );
+                                if !self.last_query_params.is_identity() {
+                                    self.trigger_internal_requery(proxy, webview, None);
+                                }
+                            }
+                        }
+                    } else if self.current_path.is_some() {
+                        self.guard_dirty_then(
                             proxy,
-                            webview,
                             window,
-                            path,
-                            self.delimiter_override,
-                            has_header,
+                            webview,
+                            DeferredAction::SetHasHeader(has_header),
                         );
                     }
                 }
@@ -658,15 +1284,12 @@ impl AppState {
                         let text = if safe {
                             format_safe_csv_row(&row)
                         } else {
-                            row.iter()
-                                .map(|c| caelcsv::export::format_csv_field(c))
-                                .collect::<Vec<_>>()
-                                .join(",")
+                            format_delimited_row(&row, doc.delimiter())
                         };
                         let toast = if safe {
                             "Copied row as formula-safe CSV."
                         } else {
-                            "Copied raw row as CSV."
+                            "Copied raw row."
                         };
                         self.emit(
                             webview,
@@ -683,12 +1306,13 @@ impl AppState {
                 if doc_version != self.doc_version || query_id != self.last_query_id {
                     return;
                 }
-                let Some(doc) = self.current_doc.clone() else {
+                let Some(doc_backing) = self.current_doc.clone() else {
                     return;
                 };
-                let suggested = doc
-                    .path
-                    .file_stem()
+                let suggested = self
+                    .current_path
+                    .as_ref()
+                    .and_then(|p| p.file_stem())
                     .and_then(|s| s.to_str())
                     .map(|stem| format!("{}-export.csv", strip_bidi_controls(stem)))
                     .unwrap_or_else(|| "export.csv".to_string());
@@ -708,11 +1332,38 @@ impl AppState {
                     let _ = std::thread::Builder::new()
                         .name("caelcsv-export".to_string())
                         .spawn(move || {
-                            let res = export_filtered_csv_default(
-                                &doc,
-                                indices.as_deref().map(Vec::as_slice),
-                                &target,
-                            )
+                            let res = match doc_backing {
+                                DocumentBacking::Indexed(doc) => export_filtered_csv_default(
+                                    &doc,
+                                    indices.as_deref().map(Vec::as_slice),
+                                    &target,
+                                ),
+                                DocumentBacking::Editable(t_arc) => {
+                                    let t = t_arc.read().unwrap_or_else(|e| e.into_inner());
+                                    let headers = if t.has_header && !t.headers.is_empty() {
+                                        Some(t.headers.as_slice())
+                                    } else {
+                                        None
+                                    };
+                                    let total = match indices.as_deref() {
+                                        Some(idxs) => idxs.len(),
+                                        None => t.data_row_count(),
+                                    };
+                                    export_rows_as_safe_csv(
+                                        headers,
+                                        total,
+                                        |pos, end| match indices.as_deref() {
+                                            Some(idxs) => {
+                                                Ok(t.read_data_rows_by_indices(&idxs[pos..end]))
+                                            }
+                                            None => Ok(t.row_slice(pos, end - pos)),
+                                        },
+                                        &target,
+                                        None,
+                                        MAX_FILE_BYTES,
+                                    )
+                                }
+                            }
                             .map_err(|e| strip_bidi_controls(&e.to_string()));
                             let _ = tx.send_event(UserEvent::ExportFinished {
                                 doc_version,
@@ -872,8 +1523,12 @@ impl AppState {
                     return;
                 }
                 let id = self.pending_dialogs.alloc_id();
-                self.pending_dialogs
-                    .set(id, self.doc_version, 0, trimmed.to_string());
+                self.pending_dialogs.set(
+                    id,
+                    self.doc_version,
+                    0,
+                    PendingAction::OpenExternalUrl(trimmed.to_string()),
+                );
                 let spec = AppDialogSpec::confirm_external_link(id, trimmed);
                 self.emit(webview, "app_dialog", &json!(spec));
             }
@@ -945,15 +1600,539 @@ impl AppState {
                 let _ = proxy.send_event(UserEvent::CloseRequested);
             }
             IncomingMessage::DialogResponse { id, choice } => {
-                if let Some(url) =
+                if let Some(action) =
                     self.pending_dialogs
-                        .take_matching(id, self.doc_version, 0, |_| false)
+                        .take_matching(id, self.doc_version, 0, |k| {
+                            matches!(k, PendingAction::UnsavedThen(DeferredAction::CloseWindow))
+                        })
                 {
-                    if choice == "open" {
-                        if let Err(e) = windows_assoc::open_external_url(&url) {
-                            self.emit_error(webview, "External Link Blocked", &e, None);
+                    match action {
+                        PendingAction::OpenExternalUrl(url) => {
+                            if choice == "open" {
+                                if let Err(e) = windows_assoc::open_external_url(&url) {
+                                    self.emit_error(webview, "External Link Blocked", &e, None);
+                                }
+                            }
+                        }
+                        PendingAction::UnsavedThen(deferred) => match choice.as_str() {
+                            "save" => {
+                                if matches!(self.save_document(window, webview, false), Ok(true)) {
+                                    self.execute_deferred_action(proxy, window, webview, deferred);
+                                }
+                            }
+                            "discard" => {
+                                self.execute_deferred_action(proxy, window, webview, deferred);
+                            }
+                            _ => {}
+                        },
+                    }
+                }
+            }
+            IncomingMessage::EditCell {
+                doc_version,
+                query_id,
+                view_row,
+                col,
+                value,
+                move_dir,
+            } => {
+                if doc_version != self.doc_version || query_id != self.last_query_id {
+                    return;
+                }
+                let Some(data_idx) = self.map_view_to_data_row(view_row) else {
+                    return;
+                };
+                let Some(table_arc) = self.ensure_editable(webview) else {
+                    return;
+                };
+
+                let formula_risk = is_formula_injection_risk(&value);
+                let formula_toast = is_non_numeric_formula_risk(&value);
+                let params = self.last_query_params.clone();
+                let res = {
+                    let mut t = table_arc.write().unwrap_or_else(|e| e.into_inner());
+                    let was_match = t.row_matches_filter(data_idx, &params);
+                    match t.set_cell(data_idx, col, value.clone()) {
+                        Ok(changed) => {
+                            let now_match = t.row_matches_filter(data_idx, &params);
+                            Ok((
+                                changed,
+                                was_match,
+                                now_match,
+                                t.is_dirty(),
+                                t.undo.can_undo(),
+                                t.undo.can_redo(),
+                                t.data_row_count(),
+                                t.col_count,
+                                t.file_size,
+                            ))
+                        }
+                        Err(err) => Err(err),
+                    }
+                };
+
+                match res {
+                    Ok((
+                        changed,
+                        was_match,
+                        now_match,
+                        dirty,
+                        can_undo,
+                        can_redo,
+                        data_row_count,
+                        col_count,
+                        file_size,
+                    )) => {
+                        let needs_requery = changed
+                            && !params.is_identity()
+                            && (params.sort_column == Some(col) || was_match != now_match);
+                        if changed {
+                            self.update_window_title(window);
+                        }
+                        if needs_requery {
+                            if formula_toast {
+                                self.emit(
+                                    webview,
+                                    "toast",
+                                    &json!({
+                                        "message": "Note: value starts with a formula trigger (neutralized on Safe Copy/Export)."
+                                    }),
+                                );
+                            }
+                            self.emit(
+                                webview,
+                                "edit_state",
+                                &json!({
+                                    "doc_version": self.doc_version,
+                                    "dirty": dirty,
+                                    "can_undo": can_undo,
+                                    "can_redo": can_redo,
+                                    "data_row_count": data_row_count,
+                                    "col_count": col_count,
+                                    "file_size": file_size,
+                                }),
+                            );
+                            self.trigger_internal_requery(
+                                proxy,
+                                webview,
+                                Some(PendingFocus {
+                                    data_idx,
+                                    col: Some(col),
+                                    move_dir,
+                                }),
+                            );
+                        } else {
+                            self.emit(
+                                webview,
+                                "cell_edited",
+                                &json!({
+                                    "doc_version": self.doc_version,
+                                    "query_id": self.last_query_id,
+                                    "view_row": view_row,
+                                    "col": col,
+                                    "value": value,
+                                    "changed": changed,
+                                    "dirty": dirty,
+                                    "can_undo": can_undo,
+                                    "can_redo": can_redo,
+                                    "formula_risk": formula_risk,
+                                    "formula_toast": changed && formula_toast,
+                                    "move_dir": move_dir,
+                                    "data_row_count": data_row_count,
+                                    "col_count": col_count,
+                                    "file_size": file_size,
+                                }),
+                            );
                         }
                     }
+                    Err(err) => {
+                        self.emit_notice(webview, "warning", "Edit Rejected", &err.to_string());
+                    }
+                }
+            }
+            IncomingMessage::InsertRow {
+                doc_version,
+                query_id,
+                view_row,
+                position,
+            } => {
+                if doc_version != self.doc_version || query_id != self.last_query_id {
+                    return;
+                }
+                let Some(table_arc) = self.ensure_editable(webview) else {
+                    return;
+                };
+                let (insert_data_idx, insert_view_pos) = {
+                    let t = table_arc.read().unwrap_or_else(|e| e.into_inner());
+                    let cur_data_len = t.data_row_count();
+                    let cur_view_len = self
+                        .filtered_indices
+                        .as_ref()
+                        .map_or(cur_data_len, |v| v.len());
+                    match view_row {
+                        Some(vr) => {
+                            let clamped_vr = vr.min(cur_view_len);
+                            let base_data = self
+                                .filtered_indices
+                                .as_ref()
+                                .and_then(|v| v.get(clamped_vr).map(|&i| i as usize))
+                                .unwrap_or(clamped_vr.min(cur_data_len));
+                            if position == "above" {
+                                (base_data, clamped_vr)
+                            } else {
+                                (
+                                    (base_data + 1).min(cur_data_len),
+                                    (clamped_vr + 1).min(cur_view_len + 1),
+                                )
+                            }
+                        }
+                        None => {
+                            if position == "above" {
+                                (0, 0)
+                            } else {
+                                (cur_data_len, cur_view_len)
+                            }
+                        }
+                    }
+                };
+
+                let result = {
+                    let mut t = table_arc.write().unwrap_or_else(|e| e.into_inner());
+                    t.insert_row(insert_data_idx).map(|idx| (idx, t.summary()))
+                };
+                match result {
+                    Ok((actual_idx, summary)) => {
+                        if let Some(indices_arc) = self.filtered_indices.as_ref() {
+                            let mut next = Vec::with_capacity(indices_arc.len() + 1);
+                            let ins_pos = insert_view_pos.min(indices_arc.len());
+                            for (i, &existing) in indices_arc.iter().enumerate() {
+                                if i == ins_pos {
+                                    next.push(actual_idx as u32);
+                                }
+                                let shifted = if existing as usize >= actual_idx {
+                                    existing + 1
+                                } else {
+                                    existing
+                                };
+                                next.push(shifted);
+                            }
+                            if ins_pos >= indices_arc.len() {
+                                next.push(actual_idx as u32);
+                            }
+                            self.filtered_indices = Some(Arc::new(next));
+                        }
+                        self.emit_table_mutated(
+                            window,
+                            webview,
+                            "insert_row",
+                            &summary,
+                            Some(insert_view_pos),
+                            None,
+                        );
+                    }
+                    Err(err) => {
+                        self.emit_notice(webview, "warning", "Cannot Insert Row", &err.to_string());
+                    }
+                }
+            }
+            IncomingMessage::DeleteRow {
+                doc_version,
+                query_id,
+                view_row,
+            } => {
+                if doc_version != self.doc_version || query_id != self.last_query_id {
+                    return;
+                }
+                let Some(data_idx) = self.map_view_to_data_row(view_row) else {
+                    return;
+                };
+                let Some(table_arc) = self.ensure_editable(webview) else {
+                    return;
+                };
+                let result = {
+                    let mut t = table_arc.write().unwrap_or_else(|e| e.into_inner());
+                    t.delete_row(data_idx).map(|()| t.summary())
+                };
+                match result {
+                    Ok(summary) => {
+                        let next_focus = if let Some(indices_arc) = self.filtered_indices.as_ref() {
+                            let mut next = Vec::with_capacity(indices_arc.len().saturating_sub(1));
+                            for (i, &existing) in indices_arc.iter().enumerate() {
+                                if i == view_row {
+                                    continue;
+                                }
+                                let shifted = if existing as usize > data_idx {
+                                    existing - 1
+                                } else {
+                                    existing
+                                };
+                                next.push(shifted);
+                            }
+                            let len = next.len();
+                            self.filtered_indices = Some(Arc::new(next));
+                            if len == 0 {
+                                None
+                            } else {
+                                Some(view_row.min(len - 1))
+                            }
+                        } else if summary.data_row_count == 0 {
+                            None
+                        } else {
+                            Some(view_row.min(summary.data_row_count - 1))
+                        };
+                        self.emit_table_mutated(
+                            window,
+                            webview,
+                            "delete_row",
+                            &summary,
+                            next_focus,
+                            None,
+                        );
+                    }
+                    Err(err) => {
+                        self.emit_notice(webview, "warning", "Cannot Delete Row", &err.to_string());
+                    }
+                }
+            }
+            IncomingMessage::InsertColumn {
+                doc_version,
+                col,
+                position,
+                name,
+            } => {
+                if doc_version != self.doc_version {
+                    return;
+                }
+                let Some(table_arc) = self.ensure_editable(webview) else {
+                    return;
+                };
+                let target_idx = if position == "left" {
+                    col
+                } else {
+                    col.saturating_add(1)
+                };
+                let result = {
+                    let mut t = table_arc.write().unwrap_or_else(|e| e.into_inner());
+                    t.insert_column(target_idx, name)
+                        .map(|idx| (idx, t.summary()))
+                };
+                match result {
+                    Ok((actual_col, summary)) => {
+                        self.apply_column_shift_to_query(ColumnShift::Inserted(actual_col));
+                        self.emit_table_mutated(
+                            window,
+                            webview,
+                            "insert_column",
+                            &summary,
+                            None,
+                            Some(actual_col),
+                        );
+                    }
+                    Err(err) => {
+                        self.emit_notice(
+                            webview,
+                            "warning",
+                            "Cannot Insert Column",
+                            &err.to_string(),
+                        );
+                    }
+                }
+            }
+            IncomingMessage::DeleteColumn { doc_version, col } => {
+                if doc_version != self.doc_version {
+                    return;
+                }
+                let Some(table_arc) = self.ensure_editable(webview) else {
+                    return;
+                };
+                let result = {
+                    let mut t = table_arc.write().unwrap_or_else(|e| e.into_inner());
+                    t.delete_column(col).map(|()| t.summary())
+                };
+                match result {
+                    Ok(summary) => {
+                        let old_filter = self.last_query_params.filter_column;
+                        let old_sort = self.last_query_params.sort_column;
+                        self.apply_column_shift_to_query(ColumnShift::Deleted(col));
+                        let need_requery = old_filter == Some(col) || old_sort == Some(col);
+                        let next_col = col.min(summary.col_count.saturating_sub(1));
+                        self.emit_table_mutated(
+                            window,
+                            webview,
+                            "delete_column",
+                            &summary,
+                            None,
+                            Some(next_col),
+                        );
+                        if need_requery {
+                            self.trigger_internal_requery(proxy, webview, None);
+                        }
+                    }
+                    Err(err) => {
+                        self.emit_notice(
+                            webview,
+                            "warning",
+                            "Cannot Delete Column",
+                            &err.to_string(),
+                        );
+                    }
+                }
+            }
+            IncomingMessage::RenameColumn {
+                doc_version,
+                col,
+                name,
+            } => {
+                if doc_version != self.doc_version {
+                    return;
+                }
+                let Some(table_arc) = self.ensure_editable(webview) else {
+                    return;
+                };
+                let result = {
+                    let mut t = table_arc.write().unwrap_or_else(|e| e.into_inner());
+                    t.rename_column(col, name).map(|ch| (ch, t.summary()))
+                };
+                match result {
+                    Ok((changed, summary)) => {
+                        if changed {
+                            self.emit_table_mutated(
+                                window,
+                                webview,
+                                "rename_column",
+                                &summary,
+                                None,
+                                Some(col),
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        self.emit_notice(
+                            webview,
+                            "warning",
+                            "Cannot Rename Column",
+                            &err.to_string(),
+                        );
+                    }
+                }
+            }
+            IncomingMessage::Undo { doc_version } => {
+                if doc_version != self.doc_version {
+                    return;
+                }
+                let Some(DocumentBacking::Editable(table_arc)) = self.current_doc.clone() else {
+                    return;
+                };
+                let outcome_opt = {
+                    let mut t = table_arc.write().unwrap_or_else(|e| e.into_inner());
+                    t.undo().map(|o| (o, t.summary()))
+                };
+                if let Some((outcome, summary)) = outcome_opt {
+                    if let Some(shift) = outcome.col_shift {
+                        self.apply_column_shift_to_query(shift);
+                    }
+                    let need_requery = !self.last_query_params.is_identity()
+                        && matches!(
+                            outcome.kind,
+                            UndoRedoKind::Cell
+                                | UndoRedoKind::InsertRow
+                                | UndoRedoKind::DeleteRow
+                                | UndoRedoKind::DeleteColumn
+                                | UndoRedoKind::ToggleHeader
+                        );
+                    self.emit_table_mutated(
+                        window,
+                        webview,
+                        "undo",
+                        &summary,
+                        outcome.focus_row,
+                        outcome.focus_col,
+                    );
+                    if need_requery {
+                        let focus = outcome.focus_row.map(|r| PendingFocus {
+                            data_idx: r,
+                            col: outcome.focus_col,
+                            move_dir: None,
+                        });
+                        self.trigger_internal_requery(proxy, webview, focus);
+                    }
+                }
+            }
+            IncomingMessage::Redo { doc_version } => {
+                if doc_version != self.doc_version {
+                    return;
+                }
+                let Some(DocumentBacking::Editable(table_arc)) = self.current_doc.clone() else {
+                    return;
+                };
+                let outcome_opt = {
+                    let mut t = table_arc.write().unwrap_or_else(|e| e.into_inner());
+                    t.redo().map(|o| (o, t.summary()))
+                };
+                if let Some((outcome, summary)) = outcome_opt {
+                    if let Some(shift) = outcome.col_shift {
+                        self.apply_column_shift_to_query(shift);
+                    }
+                    let need_requery = !self.last_query_params.is_identity()
+                        && matches!(
+                            outcome.kind,
+                            UndoRedoKind::Cell
+                                | UndoRedoKind::InsertRow
+                                | UndoRedoKind::DeleteRow
+                                | UndoRedoKind::DeleteColumn
+                                | UndoRedoKind::ToggleHeader
+                        );
+                    self.emit_table_mutated(
+                        window,
+                        webview,
+                        "redo",
+                        &summary,
+                        outcome.focus_row,
+                        outcome.focus_col,
+                    );
+                    if need_requery {
+                        let focus = outcome.focus_row.map(|r| PendingFocus {
+                            data_idx: r,
+                            col: outcome.focus_col,
+                            move_dir: None,
+                        });
+                        self.trigger_internal_requery(proxy, webview, focus);
+                    }
+                }
+            }
+            IncomingMessage::ResolveConflict {
+                doc_version,
+                resolution,
+            } => {
+                if doc_version != self.doc_version {
+                    return;
+                }
+                match resolution.as_str() {
+                    "reload" => {
+                        if let Some(path) = self.current_path.clone() {
+                            self.clear_conflict(webview);
+                            self.start_load(
+                                proxy,
+                                webview,
+                                window,
+                                path,
+                                self.delimiter_override,
+                                self.has_header,
+                            );
+                        }
+                    }
+                    "keep" => {
+                        if let Some(path) = self.current_path.clone() {
+                            if let Ok(fp) = fingerprint_file(&path, MAX_EDITABLE_BYTES) {
+                                self.last_saved_fp = Some(fp);
+                            }
+                        }
+                        self.clear_conflict(webview);
+                    }
+                    "save_as" => {
+                        let _ = self.save_document(window, webview, true);
+                    }
+                    _ => {}
                 }
             }
             IncomingMessage::ToggleFullscreen => {
@@ -1162,6 +2341,12 @@ fn main() {
     #[cfg(target_os = "windows")]
     cael_shell::webview::tune_webview2_runtime(&webview);
 
+    let watch_proxy = proxy.clone();
+    let watcher = FileWatcher::new(move |changed_path| {
+        let _ = watch_proxy.send_event(UserEvent::FileChangedOnDisk(changed_path));
+    })
+    .ok();
+
     let mut state = AppState {
         cfg,
         cfg_writer: DebouncedConfigWriter::new(cfg_path),
@@ -1171,12 +2356,19 @@ fn main() {
         active_profile_id: Arc::new(AtomicU64::new(0)),
         current_doc: None,
         current_path: None,
+        current_display_name: String::new(),
         delimiter_override: None,
         has_header: true,
         filtered_indices: None,
         last_query_id: 0,
+        last_query_params: QueryParams::default(),
+        pending_focus_target: None,
         pending_cli_path: args.file_path,
         pending_dialogs: PendingDialogGuard::new(),
+        watcher,
+        last_saved_fp: None,
+        external_conflict: false,
+        external_missing: false,
         ui_ready: false,
     };
     state.has_header = state.cfg.has_header_default;
@@ -1196,6 +2388,12 @@ fn main() {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                if state.is_dirty() {
+                    if let Some(wv) = webview_opt.as_ref() {
+                        state.guard_dirty_then(&proxy, &window, wv, DeferredAction::CloseWindow);
+                    }
+                    return;
+                }
                 flush_window_and_config(&window, &mut state.cfg_writer);
                 *control_flow = ControlFlow::Exit;
             }
@@ -1212,8 +2410,12 @@ fn main() {
                         window.set_focus();
                         if let Some(p) = path_opt {
                             if state.ui_ready {
-                                let has_header = state.cfg.has_header_default;
-                                state.start_load(&proxy, wv, &window, p, None, has_header);
+                                state.guard_dirty_then(
+                                    &proxy,
+                                    &window,
+                                    wv,
+                                    DeferredAction::ExternalOpen(p),
+                                );
                             } else {
                                 state.pending_cli_path = Some(p);
                             }
@@ -1230,25 +2432,25 @@ fn main() {
                             Ok(doc) => {
                                 let summary = doc.summary();
                                 let doc_path = doc.path.clone();
-                                state.current_doc = Some(doc);
+                                state.last_saved_fp = doc.initial_fingerprint;
+                                state.current_display_name = summary.display_name.clone();
+                                state.current_doc = Some(DocumentBacking::Indexed(doc));
                                 state.filtered_indices = None;
                                 state.last_query_id = 0;
+                                state.last_query_params = QueryParams::default();
+                                state.pending_focus_target = None;
+                                if let Some(w) = state.watcher.as_mut() {
+                                    let _ = w.watch(&doc_path);
+                                }
+                                state.update_window_title(&window);
                                 state.record_recent(wv, &doc_path);
-                                let delim_override_str = match state.delimiter_override {
-                                    None => "auto",
-                                    Some(b',') => ",",
-                                    Some(b'\t') => "tab",
-                                    Some(b';') => ";",
-                                    Some(b'|') => "|",
-                                    Some(_) => "auto",
-                                };
                                 state.emit(
                                     wv,
                                     "doc_loaded",
                                     &json!({
                                         "doc_version": doc_version,
                                         "query_id": 0,
-                                        "delimiter_override": delim_override_str,
+                                        "delimiter_override": delimiter_override_str(state.delimiter_override),
                                         "summary": summary,
                                     }),
                                 );
@@ -1287,6 +2489,35 @@ fn main() {
                                     .as_ref()
                                     .map(Vec::len)
                                     .unwrap_or(total_count);
+                                let focus = state.pending_focus_target.take();
+                                let (preserve_scroll, focus_view_row, focus_col, move_dir, hidden) =
+                                    match focus {
+                                        Some(pf) => match opt_indices.as_deref() {
+                                            Some(idxs) => {
+                                                match idxs
+                                                    .iter()
+                                                    .position(|&i| i as usize == pf.data_idx)
+                                                {
+                                                    Some(pos) => (
+                                                        true,
+                                                        Some(pos),
+                                                        pf.col,
+                                                        pf.move_dir,
+                                                        false,
+                                                    ),
+                                                    None => (true, None, pf.col, None, true),
+                                                }
+                                            }
+                                            None => (
+                                                true,
+                                                Some(pf.data_idx),
+                                                pf.col,
+                                                pf.move_dir,
+                                                false,
+                                            ),
+                                        },
+                                        None => (false, None, None, None, false),
+                                    };
                                 state.filtered_indices = opt_indices.map(Arc::new);
                                 state.emit(
                                     wv,
@@ -1296,13 +2527,161 @@ fn main() {
                                         "query_id": query_id,
                                         "filtered_count": filtered_count,
                                         "total_count": total_count,
+                                        "preserve_scroll": preserve_scroll,
+                                        "focus_view_row": focus_view_row,
+                                        "focus_col": focus_col,
+                                        "move_dir": move_dir,
+                                        "row_hidden_by_filter": hidden,
+                                        "filter_column": state.last_query_params.filter_column,
+                                        "sort_column": state.last_query_params.sort_column,
+                                        "sort_desc": state.last_query_params.sort_desc,
                                     }),
                                 );
                             }
                             Err(CsvError::Cancelled) => {}
                             Err(err) => {
+                                state.pending_focus_target = None;
                                 state.emit(wv, "busy", &json!({ "busy": false }));
                                 state.emit_error(wv, "Query Error", &err.to_string(), None);
+                            }
+                        }
+                    }
+                    UserEvent::FileChangedOnDisk(changed_path) => {
+                        if state.is_untitled() {
+                            return;
+                        }
+                        let Some(cur_path) = state.current_path.clone() else {
+                            return;
+                        };
+                        if !cael_core::util::paths_equal(&cur_path, &changed_path) {
+                            return;
+                        }
+                        let doc_version = state.doc_version;
+                        let tx = proxy.clone();
+                        let _ = std::thread::Builder::new()
+                            .name("caelcsv-disk-check".to_string())
+                            .spawn(move || {
+                                let outcome = match std::fs::symlink_metadata(&cur_path) {
+                                    Ok(meta) => {
+                                        if meta.len() > MAX_EDITABLE_BYTES {
+                                            DiskCheckOutcome::LargeFileChanged
+                                        } else {
+                                            match fingerprint_file(&cur_path, MAX_EDITABLE_BYTES) {
+                                                Ok(fp) => DiskCheckOutcome::Fingerprint(fp),
+                                                Err(_) => DiskCheckOutcome::Error,
+                                            }
+                                        }
+                                    }
+                                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                                        DiskCheckOutcome::Missing
+                                    }
+                                    Err(_) => DiskCheckOutcome::Error,
+                                };
+                                let _ = tx.send_event(UserEvent::DiskCheckFinished {
+                                    doc_version,
+                                    path: cur_path,
+                                    outcome,
+                                });
+                            });
+                    }
+                    UserEvent::DiskCheckFinished {
+                        doc_version,
+                        path,
+                        outcome,
+                    } => {
+                        if doc_version != state.doc_version || state.is_untitled() {
+                            return;
+                        }
+                        let Some(cur_path) = state.current_path.as_deref() else {
+                            return;
+                        };
+                        if !cael_core::util::paths_equal(cur_path, &path) {
+                            return;
+                        }
+                        match outcome {
+                            DiskCheckOutcome::Error => {}
+                            DiskCheckOutcome::Fingerprint(fp)
+                                if is_self_save(state.last_saved_fp, fp) => {}
+                            DiskCheckOutcome::Missing => {
+                                state.external_conflict = true;
+                                state.external_missing = true;
+                                state.emit(
+                                    wv,
+                                    "external_conflict",
+                                    &json!({
+                                        "conflict": true,
+                                        "missing": true,
+                                        "read_only_reload": false,
+                                    }),
+                                );
+                            }
+                            DiskCheckOutcome::LargeFileChanged => {
+                                if state.is_dirty() {
+                                    state.external_conflict = true;
+                                    state.external_missing = false;
+                                    state.emit(
+                                        wv,
+                                        "external_conflict",
+                                        &json!({
+                                            "conflict": true,
+                                            "missing": false,
+                                            "read_only_reload": false,
+                                        }),
+                                    );
+                                } else {
+                                    state.external_conflict = true;
+                                    state.external_missing = false;
+                                    state.emit(
+                                        wv,
+                                        "external_conflict",
+                                        &json!({
+                                            "conflict": true,
+                                            "missing": false,
+                                            "read_only_reload": true,
+                                        }),
+                                    );
+                                }
+                            }
+                            DiskCheckOutcome::Fingerprint(_) => {
+                                if state.is_dirty() {
+                                    state.external_conflict = true;
+                                    state.external_missing = false;
+                                    state.emit(
+                                        wv,
+                                        "external_conflict",
+                                        &json!({
+                                            "conflict": true,
+                                            "missing": false,
+                                            "read_only_reload": false,
+                                        }),
+                                    );
+                                } else if state.is_editable() {
+                                    state.start_load(
+                                        &proxy,
+                                        wv,
+                                        &window,
+                                        path,
+                                        state.delimiter_override,
+                                        state.has_header,
+                                    );
+                                    state.emit(
+                                        wv,
+                                        "toast",
+                                        &json!({ "message": "Reloaded updated file from disk." }),
+                                    );
+                                } else {
+                                    state.external_conflict = true;
+                                    state.external_missing = false;
+                                    state.emit(
+                                        wv,
+                                        "external_conflict",
+                                        &json!({
+                                            "conflict": true,
+                                            "missing": false,
+                                            "read_only_reload": true,
+                                        }),
+                                    );
+                                }
                             }
                         }
                     }
@@ -1364,6 +2743,9 @@ fn main() {
                         }
                     }
                     UserEvent::CloseRequested => {
+                        state.guard_dirty_then(&proxy, &window, wv, DeferredAction::CloseWindow);
+                    }
+                    UserEvent::ForceClose => {
                         flush_window_and_config(&window, &mut state.cfg_writer);
                         *control_flow = ControlFlow::Exit;
                     }
