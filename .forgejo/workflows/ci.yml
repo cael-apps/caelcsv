@@ -18,8 +18,10 @@ jobs:
       - name: Ensure tags are fetched
         run: git fetch --tags --force || true
 
-      - name: Run privacy scanner self-test
-        run: python3 -I scripts/ci/privacy_check.py --self-test
+      - name: Run CI helper self-tests
+        run: |
+          python3 -I scripts/ci/privacy_check.py --self-test
+          python3 -I scripts/ci/already_passed.py --self-test
 
       - name: Scan repository and history for privacy leaks
         env:
@@ -33,7 +35,13 @@ jobs:
       - name: Checkout
         uses: https://data.forgejo.org/actions/checkout@v4
 
+      - name: Check if commit already passed
+        env:
+          FORGEJO_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/ci/already_passed.py linux >> "$GITHUB_ENV" || echo "ALREADY_PASSED=0" >> "$GITHUB_ENV"
+
       - name: Verify Tier 1 baseline files and icon assets
+        if: env.ALREADY_PASSED != '1'
         run: |
           set -eu
           for path in \
@@ -50,6 +58,7 @@ jobs:
           test "$rgba_len" -eq 16384
 
       - name: Install build, GTK, WebKitGTK dependencies and PowerShell
+        if: env.ALREADY_PASSED != '1'
         run: |
           set -euo pipefail
           DEBIAN_FRONTEND=noninteractive apt-get update -q
@@ -63,24 +72,30 @@ jobs:
           rm -rf "$tmpdir"
 
       - name: Install stable Rust toolchain
+        if: env.ALREADY_PASSED != '1'
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
             sh -s -- -y --profile minimal --default-toolchain stable --component rustfmt --component clippy
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Check formatting
+        if: env.ALREADY_PASSED != '1'
         run: cargo fmt --all -- --check
 
       - name: Clippy
+        if: env.ALREADY_PASSED != '1'
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Generate synthetic test fixtures
+        if: env.ALREADY_PASSED != '1'
         run: pwsh -NoProfile -File ./scripts/generate-fixtures.ps1
 
       - name: Test
+        if: env.ALREADY_PASSED != '1'
         run: cargo test
 
       - name: Build release binary
+        if: env.ALREADY_PASSED != '1'
         run: cargo build --release
 
   windows-wine:
@@ -98,7 +113,13 @@ jobs:
       - name: Checkout
         uses: https://data.forgejo.org/actions/checkout@v4
 
+      - name: Check if commit already passed
+        env:
+          FORGEJO_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/ci/already_passed.py windows-wine >> "$GITHUB_ENV" || echo "ALREADY_PASSED=0" >> "$GITHUB_ENV"
+
       - name: Install MinGW-w64, Wine, and PowerShell
+        if: env.ALREADY_PASSED != '1'
         run: |
           set -euo pipefail
           DEBIAN_FRONTEND=noninteractive apt-get update -q
@@ -111,6 +132,7 @@ jobs:
           rm -rf "$tmpdir"
 
       - name: Install stable Rust toolchain with Windows GNU target
+        if: env.ALREADY_PASSED != '1'
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
             sh -s -- -y --profile minimal --default-toolchain stable --component clippy --target x86_64-pc-windows-gnu
@@ -118,15 +140,19 @@ jobs:
           echo "/usr/lib/wine" >> "$GITHUB_PATH"
 
       - name: Generate synthetic test fixtures
+        if: env.ALREADY_PASSED != '1'
         run: pwsh -NoProfile -File ./scripts/generate-fixtures.ps1
 
       - name: Clippy (x86_64-pc-windows-gnu)
+        if: env.ALREADY_PASSED != '1'
         run: cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings
 
       - name: Build Windows tests (--no-run)
+        if: env.ALREADY_PASSED != '1'
         run: cargo test --target x86_64-pc-windows-gnu --no-run
 
       - name: Run Windows tests under Wine
+        if: env.ALREADY_PASSED != '1'
         run: |
           dll=$(find target/x86_64-pc-windows-gnu/debug/build -path '*/webview2-com-sys*/out/x64/WebView2Loader.dll' -print -quit)
           if [ -n "$dll" ]; then
