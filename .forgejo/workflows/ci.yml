@@ -160,7 +160,9 @@ jobs:
             WINEPATH="Z:$(printf '%s' "$dll_dir" | tr '/' '\\')"
             export WINEPATH
           fi
-          cargo test --target x86_64-pc-windows-gnu
+          # Skip symlink test under Wine because Wine64 does not faithfully emulate NTFS
+          # reparse-point metadata; this test still runs unconditionally on Linux and real Windows.
+          cargo test --target x86_64-pc-windows-gnu -- --skip test_save_rejects_symlink_target
 
   audit:
     name: audit

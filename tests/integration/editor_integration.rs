@@ -246,7 +246,7 @@ fn test_delimiter_bom_crlf_roundtrip_save() {
 }
 
 #[test]
-fn test_save_rejects_unc_device_ads_reserved_wrong_parent_and_symlinks() {
+fn test_save_rejects_unc_device_ads_reserved_and_wrong_parent() {
     let tmp = TempDir::new().unwrap();
     let canon = canonical_local_path(tmp.path()).unwrap();
     let data = b"a,b\n1,2\n";
@@ -271,8 +271,15 @@ fn test_save_rejects_unc_device_ads_reserved_wrong_parent_and_symlinks() {
         "csv"
     )
     .is_err());
+}
 
-    // Symlink target rejection (tested unconditionally on Unix; best-effort on Windows when unprivileged).
+#[test]
+fn test_save_rejects_symlink_target() {
+    let tmp = TempDir::new().unwrap();
+    let canon = canonical_local_path(tmp.path()).unwrap();
+    let data = b"a,b\n1,2\n";
+
+    // Symlink target rejection (unconditional on Unix; best-effort on Windows when unprivileged).
     let real = canon.join("real.csv");
     std::fs::write(&real, data).unwrap();
     let link = canon.join("link.csv");
