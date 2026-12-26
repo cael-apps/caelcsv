@@ -1,0 +1,160 @@
+name: Forgejo CI
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+jobs:
+  privacy:
+    name: privacy
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout full history
+        uses: https://data.forgejo.org/actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Ensure tags are fetched
+        run: git fetch --tags --force || true
+
+      - name: Run privacy scanner self-test
+        run: python3 -I scripts/ci/privacy_check.py --self-test
+
+      - name: Scan repository and history for privacy leaks
+        env:
+          PRIVACY_DENYLIST: ${{ secrets.PRIVACY_DENYLIST }}
+        run: python3 -I scripts/ci/privacy_check.py
+
+  linux:
+    name: linux
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: https://data.forgejo.org/actions/checkout@v4
+
+      - name: Verify Tier 1 baseline files and icon assets
+        run: |
+          set -eu
+          for path in \
+            README.md CHANGELOG.md LICENSE SECURITY.md \
+            .gitignore .editorconfig .gitattributes \
+            .cargo/config.toml.example scripts/setup-local.ps1 \
+            scripts/generate-icon.ps1 scripts/build-icon-source.ps1 \
+            scripts/generate-fixtures.ps1 \
+            assets/icon-source.png assets/icon.ico assets/icon_64.rgba \
+            assets/icon-512.png assets/icon-256.png assets/icon-128.png; do
+            test -f "$path"
+          done
+          rgba_len=$(wc -c < assets/icon_64.rgba | tr -d ' ')
+          test "$rgba_len" -eq 16384
+
+      - name: Install build, GTK, WebKitGTK dependencies and PowerShell
+        run: |
+          set -euo pipefail
+          DEBIAN_FRONTEND=noninteractive apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            build-essential pkg-config curl ca-certificates \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev fontconfig
+          tmpdir=$(mktemp -d)
+          curl -fsSL "https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/powershell_7.7.1-1.deb_amd64.deb" -o "$tmpdir/powershell.deb"
+          echo "1ffa95b01af211cfaa694874125ed8944bae4003d08dc62aa000da9913b745da  $tmpdir/powershell.deb" | sha256sum -c -
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "$tmpdir/powershell.deb"
+          rm -rf "$tmpdir"
+
+      - name: Install stable Rust toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
+            sh -s -- -y --profile minimal --default-toolchain stable --component rustfmt --component clippy
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Generate synthetic test fixtures
+        run: pwsh -NoProfile -File ./scripts/generate-fixtures.ps1
+
+      - name: Test
+        run: cargo test
+
+      - name: Build release binary
+        run: cargo build --release
+
+  windows-wine:
+    name: windows-wine
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+      AR_x86_64_pc_windows_gnu: x86_64-w64-mingw32-ar
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER: wine64
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+      WINEDEBUG: -all
+      WINEPREFIX: /tmp/wineprefix
+    steps:
+      - name: Checkout
+        uses: https://data.forgejo.org/actions/checkout@v4
+
+      - name: Install MinGW-w64, Wine, and PowerShell
+        run: |
+          set -euo pipefail
+          DEBIAN_FRONTEND=noninteractive apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            build-essential pkg-config curl ca-certificates mingw-w64 wine64
+          tmpdir=$(mktemp -d)
+          curl -fsSL "https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/powershell_7.7.1-1.deb_amd64.deb" -o "$tmpdir/powershell.deb"
+          echo "1ffa95b01af211cfaa694874125ed8944bae4003d08dc62aa000da9913b745da  $tmpdir/powershell.deb" | sha256sum -c -
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "$tmpdir/powershell.deb"
+          rm -rf "$tmpdir"
+
+      - name: Install stable Rust toolchain with Windows GNU target
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
+            sh -s -- -y --profile minimal --default-toolchain stable --component clippy --target x86_64-pc-windows-gnu
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "/usr/lib/wine" >> "$GITHUB_PATH"
+
+      - name: Generate synthetic test fixtures
+        run: pwsh -NoProfile -File ./scripts/generate-fixtures.ps1
+
+      - name: Clippy (x86_64-pc-windows-gnu)
+        run: cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+
+      - name: Build Windows tests (--no-run)
+        run: cargo test --target x86_64-pc-windows-gnu --no-run
+
+      - name: Run Windows tests under Wine
+        run: |
+          dll=$(find target/x86_64-pc-windows-gnu/debug/build -path '*/webview2-com-sys*/out/x64/WebView2Loader.dll' -print -quit)
+          if [ -n "$dll" ]; then
+            dll_dir=$(realpath "$(dirname "$dll")")
+            WINEPATH="Z:$(printf '%s' "$dll_dir" | tr '/' '\\')"
+            export WINEPATH
+          fi
+          cargo test --target x86_64-pc-windows-gnu
+
+  audit:
+    name: audit
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: https://data.forgejo.org/actions/checkout@v4
+
+      - name: Install pinned cargo-audit and verify checksum
+        run: |
+          set -euo pipefail
+          URL="https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-musl-v0.23.0.tgz"
+          SHA256="4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811"
+          tmpdir=$(mktemp -d)
+          curl -fsSL "$URL" -o "$tmpdir/cargo-audit.tgz"
+          echo "$SHA256  $tmpdir/cargo-audit.tgz" | sha256sum -c -
+          tar -xzf "$tmpdir/cargo-audit.tgz" -C "$tmpdir"
+          bin=$(find "$tmpdir" -type f -name cargo-audit | head -n 1)
+          install -m 0755 "$bin" /usr/local/bin/cargo-audit
+          rm -rf "$tmpdir"
+
+      - name: Run RustSec audit
+        run: cargo-audit audit

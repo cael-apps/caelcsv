@@ -1,0 +1,33 @@
+[
+  {
+    "path": ".cargo/config.toml.example",
+    "line_sha256": "32ab1e3eb7a8ac5bd661e17f6cf736098d20a156796e751783d544e36368d248",
+    "reason": "YOUR_USER placeholder in example cargo config"
+  },
+  {
+    "path": ".cargo/config.toml.example",
+    "line_sha256": "2c030de4ccd094a028f1aa45a4491cea38d25c103d00198ba1d2e0c1436fa19c",
+    "reason": "YOUR_USER placeholder in example cargo config"
+  },
+  {
+    "path": ".cargo/config.toml.example",
+    "line_sha256": "9fe2d3f6185fa9c31f1177160f278d59af16f30a42c1c3fa78a61a3f811e3f2d",
+    "reason": "YOUR_USER placeholder in example cargo config"
+  },
+  {
+    "path": "scripts/ci/privacy-patterns.txt",
+    "line_sha256": "f3e98b4af7b085211afa03e08a9302fd6d59ee0c662f755ec5c1c9434a23b70a",
+    "reason": "macOS home directory regex definition"
+  },
+  {
+    "path": "scripts/ci/privacy-patterns.txt",
+    "line_sha256": "d25c7f45879af8430ee39e24b3d0c644eff4a94aa3ea71057bf35c8959443bff",
+    "reason": "Linux home directory regex definition"
+  },
+  {
+    "path": ".githooks/pre-commit",
+    "line_sha256": "61060a5dbec90997d87a72ce50022644a7cc4176d371f71029fabc5a1d90e608",
+    "commit": "63f89979",
+    "reason": "Original inline regex in initial pre-commit hook before shared pattern file"
+  }
+]

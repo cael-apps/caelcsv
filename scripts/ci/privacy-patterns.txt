@@ -1,0 +1,19 @@
+# Shared generic privacy patterns used by .githooks/pre-commit and scripts/ci/privacy_check.py.
+# Keep patterns compatible with both POSIX extended regex (grep -E) and Python re (case-insensitive).
+
+# Windows home paths (single or double backslash, or forward slash)
+[A-Za-z]:[/\\]{1,2}Users[/\\]
+
+# macOS and Linux home paths
+(^|[^A-Za-z0-9._-])/Users/
+(^|[^A-Za-z0-9._-])/home/
+
+# Private IPv4 addresses (RFC 1918)
+(^|[^0-9.])10\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])([^0-9.]|$)
+(^|[^0-9.])192\.168\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])([^0-9.]|$)
+(^|[^0-9.])172\.(1[6-9]|2[0-9]|3[0-1])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])([^0-9.]|$)
+
+# Private/local hostnames (.lan, .local, .internal)
+[A-Za-z0-9-]+\.lan([./:]|[^A-Za-z0-9_-]|$)
+[A-Za-z0-9-]+\.local([./:]|[^A-Za-z0-9_-]|$)
+[A-Za-z0-9-]+\.internal([./:]|[^A-Za-z0-9_-]|$)
