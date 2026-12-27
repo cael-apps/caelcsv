@@ -185,7 +185,8 @@
 
     let maxW =
       measure(
-        headers[colIdx] || tStr("caelcsv.table.column_n", "Column {index}", { index: colIdx + 1 }),
+        headers[colIdx] ||
+          tStr("caelcsv.table.column_n", "Column {index}", { index: formatNumber(colIdx + 1) }),
       ) + 30;
     let sampled = 0;
     for (const entry of state.cache.values()) {
@@ -505,7 +506,8 @@
     commitActiveEdit("none");
     const headers = state.summary.headers || [];
     const curName = String(
-      headers[c] ?? tStr("caelcsv.table.column_n", "Column {index}", { index: c + 1 }),
+      headers[c] ??
+        tStr("caelcsv.table.column_n", "Column {index}", { index: formatNumber(c + 1) }),
     );
 
     let modal = document.getElementById("rename-col-modal");
@@ -845,33 +847,93 @@
   }
 
   function appendTemplateWithNodes(container, template, nodeMap) {
-    let pos = 0;
     const s = String(template ?? "");
-    while (pos < s.length) {
-      const open = s.indexOf("{", pos);
-      if (open === -1) {
-        container.appendChild(document.createTextNode(s.slice(pos)));
+    const len = s.length;
+    const usedNodes = new Set();
+    let i = 0;
+    let nextOpen = -2;
+    let nextClose = -2;
+    const hasMap = Boolean(nodeMap && typeof nodeMap === "object");
+
+    const findOpen = (start) => {
+      if (nextOpen === -2 || (nextOpen !== -1 && nextOpen < start)) {
+        nextOpen = s.indexOf("{", start);
+      }
+      return nextOpen;
+    };
+    const findClose = (start) => {
+      if (nextClose === -2 || (nextClose !== -1 && nextClose < start)) {
+        nextClose = s.indexOf("}", start);
+      }
+      return nextClose;
+    };
+
+    const appendText = (txt) => {
+      if (txt) container.appendChild(document.createTextNode(txt));
+    };
+
+    while (i < len) {
+      const ch = s[i];
+      if (ch === "{") {
+        if (i + 1 < len && s[i + 1] === "{") {
+          appendText("{");
+          i += 2;
+          continue;
+        }
+        const openIdx = findOpen(i + 1);
+        const closeIdx = findClose(i + 1);
+        if (openIdx !== -1 && (closeIdx === -1 || openIdx < closeIdx)) {
+          appendText(s.slice(i, openIdx));
+          i = openIdx;
+          continue;
+        }
+        if (closeIdx !== -1) {
+          const name = s.slice(i + 1, closeIdx);
+          if (hasMap && Object.hasOwn(nodeMap, name)) {
+            const val = nodeMap[name];
+            if (val instanceof Node) {
+              const nodeToInsert = usedNodes.has(val) ? val.cloneNode(true) : val;
+              usedNodes.add(val);
+              container.appendChild(nodeToInsert);
+            } else {
+              appendText(String(val ?? ""));
+            }
+          } else {
+            appendText(s.slice(i, closeIdx + 1));
+          }
+          i = closeIdx + 1;
+          continue;
+        }
+        appendText(s.slice(i));
         break;
       }
-      if (open > pos) {
-        container.appendChild(document.createTextNode(s.slice(pos, open)));
+      if (ch === "}") {
+        if (i + 1 < len && s[i + 1] === "}") {
+          appendText("}");
+          i += 2;
+          continue;
+        }
+        appendText("}");
+        i += 1;
+        continue;
       }
-      const close = s.indexOf("}", open + 1);
-      if (close === -1) {
-        container.appendChild(document.createTextNode(s.slice(open)));
-        break;
-      }
-      const name = s.slice(open + 1, close);
-      if (nodeMap && Object.hasOwn(nodeMap, name)) {
-        const val = nodeMap[name];
-        container.appendChild(
-          val instanceof Node ? val : document.createTextNode(String(val ?? "")),
-        );
-      } else {
-        container.appendChild(document.createTextNode(s.slice(open, close + 1)));
-      }
-      pos = close + 1;
+      const openIdx = findOpen(i);
+      const closeIdx = findClose(i);
+      let nextStop = len;
+      if (openIdx !== -1 && openIdx < nextStop) nextStop = openIdx;
+      if (closeIdx !== -1 && closeIdx < nextStop) nextStop = closeIdx;
+      appendText(s.slice(i, nextStop));
+      i = nextStop;
     }
+  }
+
+  function renderRamMetricsInto(ramEl) {
+    if (!ramEl) return;
+    ramEl.textContent = "";
+    if (!state.config.showMemoryMetrics || state.lastRamBytes === null) return;
+    appendTemplateWithNodes(ramEl, tStr("caelcsv.status.ram_metrics", "RAM {size}"), {
+      size: createLtrBdi(formatBytes(state.lastRamBytes)),
+    });
   }
 
   function appendWithCodeTokens(container, text, tokens) {
@@ -1579,13 +1641,14 @@
     const showMetrics = Boolean(state.config.showMemoryMetrics);
 
     if (!sum) {
-      if (filterCount) filterCount.textContent = "0 / 0";
+      if (filterCount) filterCount.textContent = `${formatNumber(0)} / ${formatNumber(0)}`;
       CaelUI.renderStandardStatusBar(barEl, {
         showMetrics,
-        metricsText: state.lastMetricsText,
+        metricsText: "",
         leftItems: [],
         rightItems: [],
       });
+      renderRamMetricsInto(el("sb-metrics"));
       return;
     }
 
@@ -1709,10 +1772,11 @@
 
     CaelUI.renderStandardStatusBar(barEl, {
       showMetrics,
-      metricsText: state.lastMetricsText,
+      metricsText: "",
       leftItems,
       rightItems,
     });
+    renderRamMetricsInto(el("sb-metrics"));
   }
 
   function populateFilterColumns() {
@@ -1730,7 +1794,7 @@
       const opt = document.createElement("option");
       opt.value = String(idx);
       const colName = String(
-        h || tStr("caelcsv.table.column_n", "Column {index}", { index: idx + 1 }),
+        h || tStr("caelcsv.table.column_n", "Column {index}", { index: formatNumber(idx + 1) }),
       );
       opt.textContent = tStr("caelcsv.table.col_option", "{index}: {name}", {
         index: formatNumber(idx + 1),
@@ -1804,7 +1868,8 @@
       btn.setAttribute("aria-description", tStr("caelcsv.a11y.sortable", "Sortable"));
 
       const labelText = String(
-        headers[c] || tStr("caelcsv.table.column_n", "Column {index}", { index: c + 1 }),
+        headers[c] ||
+          tStr("caelcsv.table.column_n", "Column {index}", { index: formatNumber(c + 1) }),
       );
       const labelSpan = document.createElement("span");
       labelSpan.className = "csv-th-label";
@@ -1899,7 +1964,8 @@
     const canDel = canEdit && (state.summary.col_count || 0) > 1;
     const headers = state.summary.display_headers || state.summary.headers || [];
     const labelText = String(
-      headers[colIdx] || tStr("caelcsv.table.column_n", "Column {index}", { index: colIdx + 1 }),
+      headers[colIdx] ||
+        tStr("caelcsv.table.column_n", "Column {index}", { index: formatNumber(colIdx + 1) }),
     );
     const isRightAligned = state.rightAlignedCols.has(colIdx);
     CaelUI.openMenuPopover({
@@ -2213,7 +2279,9 @@
     const headers = state.summary.display_headers || state.summary.headers || [];
     const colName = String(
       headers[state.selectedCol] ||
-        tStr("caelcsv.table.column_n", "Column {index}", { index: state.selectedCol + 1 }),
+        tStr("caelcsv.table.column_n", "Column {index}", {
+          index: formatNumber(state.selectedCol + 1),
+        }),
     );
     const rowNum = rowEntry ? rowEntry.num : state.selectedRow + 1;
     const cellVal =
@@ -2682,7 +2750,8 @@
       head.className = "profile-col-head";
 
       const rawColName =
-        col.name || tStr("caelcsv.table.column_n", "Column {index}", { index: col.index + 1 });
+        col.name ||
+        tStr("caelcsv.table.column_n", "Column {index}", { index: formatNumber(col.index + 1) });
       const name = col.name
         ? createLtrBdi(rawColName, "profile-col-name")
         : document.createElement("span");
@@ -2710,11 +2779,19 @@
       const stats = [
         [tStr("caelcsv.profile.stat_non_empty", "Non-empty"), formatNumber(col.non_empty)],
         [tStr("caelcsv.profile.stat_empty", "Empty"), formatNumber(col.null_count)],
-        [tStr("caelcsv.profile.stat_distinct", "Distinct"), distinctText],
+        [
+          tStr("caelcsv.profile.stat_distinct", "Distinct"),
+          distinctText,
+          Boolean(col.is_capped),
+        ],
       ];
-      if (col.min !== null && col.min !== undefined) {
+      if (typeof col.min === "number" && Number.isFinite(col.min)) {
         stats.push([tStr("caelcsv.profile.stat_min", "Min"), formatNumber(col.min), true]);
+      }
+      if (typeof col.max === "number" && Number.isFinite(col.max)) {
         stats.push([tStr("caelcsv.profile.stat_max", "Max"), formatNumber(col.max), true]);
+      }
+      if (typeof col.mean === "number" && Number.isFinite(col.mean)) {
         stats.push([
           tStr("caelcsv.profile.stat_mean", "Mean"),
           formatNumber(col.mean, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
@@ -3774,7 +3851,7 @@
           });
           const ramEl = el("sb-metrics");
           if (ramEl) {
-            ramEl.textContent = state.lastMetricsText;
+            renderRamMetricsInto(ramEl);
           } else {
             updateStatusBar();
           }
@@ -3786,15 +3863,6 @@
         BOOT.i18n = p.i18n;
         if (I18n && typeof I18n.init === "function") {
           I18n.init(p.i18n);
-        }
-        if (I18n && typeof I18n.applyDom === "function") {
-          I18n.applyDom(document);
-        }
-        if (p.i18n.active_locale) {
-          document.documentElement.lang = String(p.i18n.active_locale);
-        }
-        if (p.i18n.dir) {
-          document.documentElement.dir = p.i18n.dir === "rtl" ? "rtl" : "ltr";
         }
         if (state.config.showMemoryMetrics && state.lastRamBytes !== null) {
           state.lastMetricsText = tStr("caelcsv.status.ram_metrics", "RAM {size}", {
