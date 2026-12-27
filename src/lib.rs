@@ -6,6 +6,7 @@ pub mod editor;
 pub mod engine;
 pub mod export;
 pub mod html;
+pub mod i18n;
 pub mod ipc;
 
 use cael_core::AppMeta;

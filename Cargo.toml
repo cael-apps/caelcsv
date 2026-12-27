@@ -7,14 +7,18 @@ repository = "https://github.com/cael-apps/caelcsv"
 description = "Fast offline CSV & TSV table viewer and analyzer"
 
 [dependencies]
-cael-core = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.2.2" }
-cael-shell = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.2.2" }
-cael-ui = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.2.2" }
+cael-core = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.3.2" }
+cael-shell = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.3.2" }
+cael-ui = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.3.2" }
 tao = "0.38"
 wry = "0.58"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rfd = "0.18"
+
+[build-dependencies]
+serde_json = "1"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
 tempfile = "3"

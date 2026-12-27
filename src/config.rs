@@ -1,3 +1,4 @@
+use cael_core::i18n::sanitize_config_language;
 use cael_core::themes::sanitize_theme_id;
 use cael_core::util::{has_ntfs_ads_colon, is_unc_or_device_path_str};
 use cael_shell::appearance::ThemeMode;
@@ -15,6 +16,7 @@ pub const MAX_ZOOM_PERCENT: u32 = 250;
 pub struct CaelCsvConfig {
     pub theme_mode: ThemeMode,
     pub color_theme: String,
+    pub language: String,
     pub boost_contrast: bool,
     pub backdrop_blur: bool,
     pub mica_backdrop: bool,
@@ -33,6 +35,7 @@ impl Default for CaelCsvConfig {
         Self {
             theme_mode: ThemeMode::System,
             color_theme: "default".to_string(),
+            language: "system".to_string(),
             boost_contrast: false,
             backdrop_blur: false,
             mica_backdrop: false,
@@ -52,6 +55,7 @@ impl ClampableConfig for CaelCsvConfig {
     fn clamp(&mut self) {
         self.window.clamp();
         self.color_theme = sanitize_theme_id(&self.color_theme);
+        self.language = sanitize_config_language(&self.language);
         self.zoom_percent = self.zoom_percent.clamp(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT);
 
         let mut deduped: Vec<String> =
@@ -195,5 +199,19 @@ mod tests {
         assert_eq!(cfg.cycle_theme_mode(), ThemeMode::Light);
         assert_eq!(cfg.cycle_theme_mode(), ThemeMode::Dark);
         assert_eq!(cfg.cycle_theme_mode(), ThemeMode::System);
+    }
+
+    #[test]
+    fn test_language_default_and_clamp() {
+        let mut cfg: CaelCsvConfig = serde_json::from_str("{}").expect("deserialize empty config");
+        assert_eq!(cfg.language, "system");
+
+        cfg.language = "../en-US".to_string();
+        cfg.clamp();
+        assert_eq!(cfg.language, "system");
+
+        cfg.language = "NO".to_string();
+        cfg.clamp();
+        assert_eq!(cfg.language, "nb");
     }
 }
