@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use cael_core::app_meta::AppMeta;
+use cael_core::fonts::{list_system_fonts, sanitize_font_pref, SystemFonts, UserFontStore};
 use cael_core::i18n::{sanitize_config_language, write_exported_locale_atomic, Localizer};
 use cael_core::metrics::sample_memory_metrics;
 use cael_core::single_instance;
@@ -19,6 +21,7 @@ use cael_shell::appearance::{apply_window_appearance, effective_theme_str, Theme
 use cael_shell::config_store::{load_from, DebouncedConfigWriter};
 use cael_shell::csp::safe_json_for_script_tag;
 use cael_shell::dialog::{AppDialogSpec, PendingDialogGuard};
+use cael_shell::protocol::{build_asset_response, resolve_cael_asset};
 #[cfg(target_os = "windows")]
 use cael_shell::webview::build_webview2_browser_args;
 use cael_shell::webview::{
@@ -29,7 +32,6 @@ use cael_shell::window::{
     build_zero_flash_window, toggle_always_on_top, window_hwnd, WindowGeometry,
     ZeroFlashWindowOptions,
 };
-use cael_ui::get_asset;
 use caelcsv::config::CaelCsvConfig;
 use caelcsv::editor::{
     cell_matches_find, parse_clipboard_grid, replace_in_cell, save_bytes_to_target, ColumnShift,
@@ -228,6 +230,7 @@ enum UserEvent {
         result: Result<caelcsv::engine::TableProfile, CsvError>,
     },
     UpdateFinished(updater::UpdateCheckResult),
+    FontsListed(SystemFonts),
     ExportFinished {
         doc_version: u64,
         result: Result<PathBuf, String>,
@@ -437,6 +440,7 @@ struct AppState {
     cfg_writer: DebouncedConfigWriter<CaelCsvConfig>,
     localizer: Localizer,
     shared_language: Arc<Mutex<String>>,
+    user_fonts: Arc<UserFontStore>,
     doc_version: u64,
     active_load_id: Arc<AtomicU64>,
     active_query_id: Arc<AtomicU64>,
@@ -505,6 +509,8 @@ impl AppState {
                 "effectiveTheme": eff_theme,
                 "themeMode": self.cfg.theme_mode_str(),
                 "colorTheme": self.cfg.color_theme,
+                "uiFont": self.cfg.ui_font,
+                "monoFont": self.cfg.mono_font,
                 "themeCss": theme_css,
                 "boostContrast": self.cfg.boost_contrast,
                 "backdropBlur": self.cfg.backdrop_blur,
@@ -1681,6 +1687,20 @@ impl AppState {
                             appearance_changed = true;
                         }
                     }
+                    "uiFont" => {
+                        if let Some(s) = value.as_str() {
+                            let font = sanitize_font_pref(s);
+                            self.cfg.ui_font = font.clone();
+                            self.cfg_writer.schedule(move |c| c.ui_font = font);
+                        }
+                    }
+                    "monoFont" => {
+                        if let Some(s) = value.as_str() {
+                            let font = sanitize_font_pref(s);
+                            self.cfg.mono_font = font.clone();
+                            self.cfg_writer.schedule(move |c| c.mono_font = font);
+                        }
+                    }
                     "boostContrast" => {
                         if let Some(b) = value.as_bool() {
                             self.cfg.boost_contrast = b;
@@ -1850,6 +1870,36 @@ impl AppState {
                 let dir = APP_META.config_dir();
                 let base = dir.parent().and_then(Path::parent);
                 let open_res = ensure_safe_dir_with_base(base, &dir)
+                    .and_then(|()| windows_assoc::open_folder(&dir));
+                if let Err(err) = open_res {
+                    self.emit_notice(
+                        webview,
+                        "warning",
+                        self.localizer.t("common.dialog.notice_title"),
+                        &err,
+                    );
+                }
+            }
+            IncomingMessage::ListFonts => {
+                let p = proxy.clone();
+                let _ = std::thread::Builder::new()
+                    .name("caelcsv-fonts".to_string())
+                    .spawn(move || {
+                        let fonts = list_system_fonts();
+                        let _ = p.send_event(UserEvent::FontsListed(fonts));
+                    });
+            }
+            IncomingMessage::ReloadFonts => {
+                let payload = self
+                    .user_fonts
+                    .reload(&APP_META.fonts_dir(), &AppMeta::shared_fonts_dir());
+                self.emit(webview, "user_fonts_updated", &json!(payload));
+                let toast_msg = self.localizer.t("common.prefs.font.reloaded");
+                self.emit(webview, "toast", &json!({ "message": toast_msg }));
+            }
+            IncomingMessage::OpenFontsFolder => {
+                let dir = APP_META.fonts_dir();
+                let open_res = cael_core::util::ensure_safe_dir(&dir)
                     .and_then(|()| windows_assoc::open_folder(&dir));
                 if let Err(err) = open_res {
                     self.emit_notice(
@@ -3178,23 +3228,19 @@ impl AppState {
 fn serve_protocol_asset(
     req_path: &str,
     cfg: &CaelCsvConfig,
+    user_fonts: &UserFontStore,
     initial_error: Option<&str>,
 ) -> Response<std::borrow::Cow<'static, [u8]>> {
     let clean = normalize_asset_path(req_path);
-    if let Some(asset) = get_asset(clean) {
-        return Response::builder()
-            .status(StatusCode::OK)
-            .header(CONTENT_TYPE, asset.mime)
-            .header("X-Content-Type-Options", "nosniff")
-            .header("Cache-Control", "no-store")
-            .body(std::borrow::Cow::Borrowed(asset.bytes))
-            .unwrap();
+    if let Some(asset) = resolve_cael_asset(clean, Some(user_fonts)) {
+        return build_asset_response(200, asset.mime, asset.bytes);
     }
     match clean {
         "/" | "/index.html" => {
             let system_dark = windows_assoc::is_system_dark_mode();
             let themes = themes::list_themes(&APP_META);
             let (localizer, i18n_payload) = load_runtime_i18n(&cfg.language);
+            let user_fonts_snap = user_fonts.snapshot();
             let html = build_index_html(&HtmlShellParams {
                 cfg,
                 system_dark,
@@ -3204,6 +3250,7 @@ fn serve_protocol_asset(
                 initial_error,
                 localizer: &localizer,
                 i18n: &i18n_payload,
+                user_fonts: &user_fonts_snap,
             });
             Response::builder()
                 .status(StatusCode::OK)
@@ -3338,6 +3385,9 @@ fn main() {
     let (localizer, _initial_i18n_payload) = load_runtime_i18n(&cfg.language);
     let shared_language = Arc::new(Mutex::new(cfg.language.clone()));
     let proto_language = Arc::clone(&shared_language);
+    let user_fonts = Arc::new(UserFontStore::new());
+    user_fonts.reload(&APP_META.fonts_dir(), &AppMeta::shared_fonts_dir());
+    let proto_user_fonts = Arc::clone(&user_fonts);
 
     let ipc_proxy = proxy.clone();
     let ipc_origin = app_origin.clone();
@@ -3356,7 +3406,7 @@ fn main() {
                 .unwrap_or_else(|_| initial_cfg.language.clone());
             let mut cfg_snapshot = initial_cfg.clone();
             cfg_snapshot.language = current_lang;
-            serve_protocol_asset(request.uri().path(), &cfg_snapshot, None)
+            serve_protocol_asset(request.uri().path(), &cfg_snapshot, &proto_user_fonts, None)
         })
         .with_ipc_handler(move |req| {
             let uri_str = req.uri().to_string();
@@ -3393,6 +3443,7 @@ fn main() {
         cfg_writer: DebouncedConfigWriter::new(cfg_path),
         localizer,
         shared_language,
+        user_fonts,
         doc_version: 0,
         active_load_id: Arc::new(AtomicU64::new(0)),
         active_query_id: Arc::new(AtomicU64::new(0)),
@@ -3770,6 +3821,9 @@ fn main() {
                     }
                     UserEvent::UpdateFinished(res) => {
                         state.emit(wv, "update_result", &json!(res));
+                    }
+                    UserEvent::FontsListed(fonts) => {
+                        state.emit(wv, "fonts_listed", &json!(fonts));
                     }
                     UserEvent::ExportFinished {
                         doc_version,

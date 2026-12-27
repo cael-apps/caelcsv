@@ -1,5 +1,6 @@
 use crate::config::CaelCsvConfig;
 use crate::APP_META;
+use cael_core::fonts::UserFontsPayload;
 use cael_core::i18n::{strip_unsafe_bidi_controls, I18nBootPayload, Localizer};
 use cael_core::themes::{load_custom_css, neutralize_style_close, resolve_theme_css, ThemeInfo};
 use cael_core::util::{escape_html_text, strip_bidi_controls};
@@ -21,6 +22,7 @@ pub struct HtmlShellParams<'a> {
     pub initial_error: Option<&'a str>,
     pub localizer: &'a Localizer,
     pub i18n: &'a I18nBootPayload,
+    pub user_fonts: &'a UserFontsPayload,
 }
 
 /// Builds the main application HTML document with a fresh 128-bit cryptographic CSP nonce,
@@ -73,6 +75,8 @@ pub fn build_index_html(params: &HtmlShellParams<'_>) -> String {
         "config": {
             "themeMode": params.cfg.theme_mode_str(),
             "colorTheme": params.cfg.color_theme,
+            "uiFont": params.cfg.ui_font,
+            "monoFont": params.cfg.mono_font,
             "boostContrast": params.cfg.boost_contrast,
             "backdropBlur": params.cfg.backdrop_blur,
             "micaBackdrop": params.cfg.mica_backdrop,
@@ -89,6 +93,7 @@ pub fn build_index_html(params: &HtmlShellParams<'_>) -> String {
         "isWindows": cfg!(target_os = "windows"),
         "initialError": params.initial_error.map(strip_bidi_controls),
         "i18n": params.i18n,
+        "userFonts": params.user_fonts,
     });
 
     build_index_html_with_css(

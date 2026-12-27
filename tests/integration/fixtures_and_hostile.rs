@@ -379,6 +379,7 @@ fn test_html_arabic_rtl_and_hostile_dropin_escaping() {
         language: "ar".to_string(),
         ..Default::default()
     };
+    let empty_user_fonts = cael_core::fonts::UserFontsPayload::default();
     let html = build_index_html(&HtmlShellParams {
         cfg: &cfg,
         system_dark: true,
@@ -388,6 +389,7 @@ fn test_html_arabic_rtl_and_hostile_dropin_escaping() {
         initial_error: None,
         localizer: &ar_loc,
         i18n: &ar_payload,
+        user_fonts: &empty_user_fonts,
     });
 
     assert!(html.contains(r#"lang="ar""#), "missing lang=\"ar\"");
@@ -476,6 +478,7 @@ fn test_html_arabic_rtl_and_hostile_dropin_escaping() {
         initial_error: None,
         localizer: &hostile_loc,
         i18n: &hostile_payload,
+        user_fonts: &empty_user_fonts,
     });
 
     assert!(!hostile_html.contains("<script>alert(1)</script>"));
@@ -501,4 +504,25 @@ fn test_html_arabic_rtl_and_hostile_dropin_escaping() {
     let boot_slice = &hostile_html[boot_start..boot_start + boot_end];
     assert!(!boot_slice.contains("<img"));
     assert!(!boot_slice.contains("<script"));
+}
+
+#[test]
+fn test_cael_protocol_serves_bundled_and_rejects_hostile_user_fonts() {
+    use cael_core::fonts::UserFontStore;
+    use cael_shell::protocol::resolve_cael_asset;
+
+    let store = UserFontStore::new();
+    let bundled = resolve_cael_asset(
+        "/cael/fonts/AtkinsonHyperlegibleNext-Variable.woff2",
+        Some(&store),
+    )
+    .expect("bundled Atkinson Next font should resolve");
+    assert_eq!(bundled.mime, "font/woff2");
+    assert!(bundled.bytes.starts_with(b"wOF2"));
+
+    assert!(resolve_cael_asset("/cael/user-fonts/../secret", Some(&store)).is_none());
+    assert!(resolve_cael_asset("/cael/user-fonts/UF-1-0", Some(&store)).is_none());
+    assert!(
+        resolve_cael_asset("/cael/user-fonts/uf-999-0-0000000000000000", Some(&store)).is_none()
+    );
 }

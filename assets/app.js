@@ -92,6 +92,10 @@
     themes: Array.isArray(BOOT.themes) ? BOOT.themes : [],
     recentFiles: Array.isArray(BOOT.recentFiles) ? BOOT.recentFiles : [],
     isRegistered: Boolean(BOOT.isRegistered),
+    systemFonts: null,
+    loadingSystemFonts: false,
+    userFonts: BOOT.userFonts || { generation: 0, families: [], faces: [], warnings: [] },
+    activeFontPrefsApi: null,
   };
 
   function getSelectionBounds() {
@@ -1050,6 +1054,14 @@
       const styleEl = el("cael-theme-css");
       if (styleEl) styleEl.textContent = cfg.themeCss;
     }
+    CaelUI.applyFontPreferences({
+      uiFont: cfg.uiFont || "default",
+      monoFont: cfg.monoFont || "default",
+    });
+    state.activeFontPrefsApi?.updateLists({
+      uiFont: cfg.uiFont || "default",
+      monoFont: cfg.monoFont || "default",
+    });
   }
 
   function renderRecentFiles() {
@@ -3107,6 +3119,23 @@
             zoomRow.appendChild(zoomLabel);
             zoomRow.appendChild(zoomActions);
             panel.appendChild(zoomRow);
+
+            if (!state.systemFonts && !state.loadingSystemFonts) {
+              state.loadingSystemFonts = true;
+              ipcSend("list_fonts", {});
+            }
+            state.activeFontPrefsApi = CaelUI.buildFontPrefsSection({
+              uiFont: state.config.uiFont || "default",
+              monoFont: state.config.monoFont || "default",
+              systemFonts: state.systemFonts,
+              userFonts: state.userFonts,
+              loadingSystemFonts: state.loadingSystemFonts,
+              onUiFontChange: (value) => ipcSend("set_config", { key: "uiFont", value }),
+              onMonoFontChange: (value) => ipcSend("set_config", { key: "monoFont", value }),
+              onOpenFontsFolder: () => ipcSend("open_fonts_folder", {}),
+              onReloadFonts: () => ipcSend("reload_fonts", {}),
+            });
+            panel.appendChild(state.activeFontPrefsApi.element);
           },
         },
         CaelUI.buildLanguagePrefsCategory({
@@ -3277,6 +3306,9 @@
           },
         },
       ],
+      onClose: () => {
+        state.activeFontPrefsApi = null;
+      },
     });
   }
 
@@ -3853,6 +3885,27 @@
         updateStatusBar();
         break;
       }
+      case "fonts_listed": {
+        if (p && typeof p === "object") {
+          state.systemFonts = p;
+          state.loadingSystemFonts = false;
+          state.activeFontPrefsApi?.updateLists({
+            systemFonts: state.systemFonts,
+            loadingSystemFonts: false,
+          });
+        }
+        break;
+      }
+      case "user_fonts_updated": {
+        if (p && typeof p === "object") {
+          state.userFonts = p;
+          CaelUI.syncUserFontFaces(state.userFonts.faces);
+          state.activeFontPrefsApi?.updateLists({
+            userFonts: state.userFonts,
+          });
+        }
+        break;
+      }
       case "recent_files": {
         if (Array.isArray(p.files)) {
           state.recentFiles = p.files;
@@ -4322,6 +4375,7 @@
   }
 
   window.__CAEL_CSV_ON__ = onHostEvent;
+  CaelUI.syncUserFontFaces(state.userFonts.faces);
   applyConfigVisuals(state.config);
   renderToolbar();
   updateStatusBar();

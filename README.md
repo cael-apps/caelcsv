@@ -139,4 +139,4 @@ All accounts with commit, review, or signing-approval privileges enforce two-fac
 
 ## License
 
-MIT License — see [LICENSE](LICENSE).
+MIT License — see [LICENSE](LICENSE). Third-party font and crate attributions — see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

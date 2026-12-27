@@ -7,9 +7,9 @@ repository = "https://github.com/cael-apps/caelcsv"
 description = "Fast offline CSV & TSV table viewer and analyzer"
 
 [dependencies]
-cael-core = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.4.0" }
-cael-shell = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.4.0" }
-cael-ui = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.4.0" }
+cael-core = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.5.0" }
+cael-shell = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.5.0" }
+cael-ui = { git = "https://github.com/cael-apps/cael-kit", tag = "v0.5.0" }
 tao = "0.38"
 wry = "0.58"
 serde = { version = "1", features = ["derive"] }
@@ -47,6 +47,7 @@ assets = [
     ["target/release/caelcsv", "usr/bin/caelcsv", "755"],
     ["packaging/linux/caelcsv.desktop", "usr/share/applications/caelcsv.desktop", "644"],
     ["assets/icon-512.png", "usr/share/icons/hicolor/512x512/apps/caelcsv.png", "644"],
+    ["THIRD_PARTY_LICENSES.md", "usr/share/doc/caelcsv/THIRD_PARTY_LICENSES.md", "644"],
     ["README.md", "usr/share/doc/caelcsv/README.md", "644"],
 ]
 
@@ -57,6 +58,7 @@ assets = [
     { source = "packaging/linux/caelcsv.desktop", dest = "/usr/share/applications/caelcsv.desktop", mode = "644" },
     { source = "assets/icon-512.png", dest = "/usr/share/icons/hicolor/512x512/apps/caelcsv.png", mode = "644" },
     { source = "LICENSE", dest = "/usr/share/doc/caelcsv/LICENSE", mode = "644", doc = true },
+    { source = "THIRD_PARTY_LICENSES.md", dest = "/usr/share/doc/caelcsv/THIRD_PARTY_LICENSES.md", mode = "644", doc = true },
     { source = "README.md", dest = "/usr/share/doc/caelcsv/README.md", mode = "644", doc = true },
 ]
 

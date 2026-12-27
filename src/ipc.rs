@@ -73,6 +73,9 @@ pub enum IncomingMessage {
     },
     OpenDefaultApps,
     OpenConfigDir,
+    ListFonts,
+    ReloadFonts,
+    OpenFontsFolder,
     SetLanguage {
         language: String,
     },
@@ -483,5 +486,21 @@ mod tests {
             Some(IncomingMessage::ExportLocaleTemplate { mode }) => assert_eq!(mode, "english"),
             other => panic!("expected ExportLocaleTemplate, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_parse_font_ipc_messages() {
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"list_fonts"}"#),
+            Some(IncomingMessage::ListFonts)
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"reload_fonts"}"#),
+            Some(IncomingMessage::ReloadFonts)
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"open_fonts_folder"}"#),
+            Some(IncomingMessage::OpenFontsFolder)
+        ));
     }
 }
