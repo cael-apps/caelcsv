@@ -8,7 +8,7 @@
   },
   "strings": {
     "caelcsv.app.description": "عارض سريع ودون اتصال لملفات CSV وTSV والجداول المحددة بفواصل، مع شبكة قابلة للتصفية ومحلل أعمدة وتصدير آمن ضد الصيغ.",
-    "caelcsv.cli.help": "{app} v{version}\n{description}\n\nالاستخدام: {slug} [OPTIONS] [FILE]\n\nالخيارات:\n  -h, --help         عرض رسالة المساعدة هذه والخروج\n  -V, --version      عرض معلومات الإصدار والخروج\n      --new-window   فتح نافذة جديدة دائمًا بدلًا من إعادة استخدام نافذة موجودة\n      --register     تسجيل ارتباطات ملفات .csv و.tsv\n      --unregister   إزالة ارتباطات ملفات .csv و.tsv",
+    "caelcsv.cli.help": "{app} v{version}\n{description}\n\nالاستخدام: {slug} [الخيارات] [ملف]\n\nالخيارات:\n  -h, --help         عرض رسالة المساعدة هذه والخروج\n  -V, --version      عرض معلومات الإصدار والخروج\n      --new-window   فتح نافذة جديدة دائمًا بدلًا من إعادة استخدام نافذة موجودة\n      --register     تسجيل ارتباطات ملفات .csv و.tsv\n      --unregister   إزالة ارتباطات ملفات .csv و.tsv",
     "caelcsv.cli.registered": "تم تسجيل ارتباطات ملفات .csv و.tsv.",
     "caelcsv.cli.unregistered": "تمت إزالة ارتباطات ملفات .csv و.tsv.",
     "caelcsv.cli.register_failed": "فشل تسجيل الارتباطات: {error}",

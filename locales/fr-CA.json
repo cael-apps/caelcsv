@@ -1,0 +1,17 @@
+{
+  "_meta": {
+    "code": "fr-CA",
+    "name": "French (Canada)",
+    "nativeName": "Français (Canada)",
+    "dir": "ltr",
+    "fallback": "fr-FR"
+  },
+  "strings": {
+    "caelcsv.prefs.unregister_assoc": "Désassocier",
+    "caelcsv.palette.placeholder": "Tapez une commande ou @thème…",
+    "caelcsv.toast.pasted_cells_formula": "{cells} collée(s) (avertissement\u00a0: déclencheurs de formule détectés ({count}); neutralisés lors de la copie/exportation sécurisée).",
+    "caelcsv.toast.replaced_cells_formula": "{cells} remplacée(s) (avertissement\u00a0: déclencheurs de formule détectés ({count}); neutralisés lors de la copie/exportation sécurisée).",
+    "caelcsv.toast.locale_exported": "Gabarit de traduction exporté vers {name}.",
+    "caelcsv.toast.locale_export_failed": "Échec de l’exportation du gabarit de traduction\u00a0: {error}"
+  }
+}

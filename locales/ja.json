@@ -8,7 +8,7 @@
   },
   "strings": {
     "caelcsv.app.description": "フィルタ可能なグリッド、列プロファイラー、数式安全なエクスポートを備えた高速・オフラインの CSV・TSV・区切りテーブルビューアー。",
-    "caelcsv.cli.help": "{app} v{version}\n{description}\n\n使用方法: {slug} [OPTIONS] [FILE]\n\nオプション:\n  -h, --help         このヘルプメッセージを表示して終了\n  -V, --version      バージョン情報を表示して終了\n      --new-window   既存のウィンドウを再利用せず常に新しいウィンドウを開く\n      --register     .csv および .tsv のファイル関連付けを登録\n      --unregister   .csv および .tsv のファイル関連付けを削除",
+    "caelcsv.cli.help": "{app} v{version}\n{description}\n\n使用方法: {slug} [オプション] [ファイル]\n\nオプション:\n  -h, --help         このヘルプメッセージを表示して終了\n  -V, --version      バージョン情報を表示して終了\n      --new-window   既存のウィンドウを再利用せず常に新しいウィンドウを開く\n      --register     .csv および .tsv のファイル関連付けを登録\n      --unregister   .csv および .tsv のファイル関連付けを削除",
     "caelcsv.cli.registered": ".csv および .tsv のファイル関連付けを登録しました。",
     "caelcsv.cli.unregistered": ".csv および .tsv のファイル関連付けを削除しました。",
     "caelcsv.cli.register_failed": "関連付けの登録に失敗しました: {error}",

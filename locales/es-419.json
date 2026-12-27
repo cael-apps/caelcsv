@@ -1,0 +1,26 @@
+{
+  "_meta": {
+    "code": "es-419",
+    "name": "Spanish (Latin America)",
+    "nativeName": "Español (Latinoamérica)",
+    "dir": "ltr",
+    "fallback": "es-ES"
+  },
+  "strings": {
+    "caelcsv.menu.clear_recent_files": "Limpiar archivos recientes",
+    "caelcsv.menu.always_on_top": "Siempre visible",
+    "caelcsv.filter.prev_title": "Coincidencia anterior (Shift+Enter)",
+    "caelcsv.filter.next_title": "Coincidencia siguiente (Enter)",
+    "caelcsv.conflict.readonly_changed": "Este archivo cambió en el disco. Recárguelo para ver el contenido más reciente.",
+    "caelcsv.conflict.dirty_changed": "Este archivo cambió en el disco mientras tiene cambios sin guardar.",
+    "caelcsv.inspector.placeholder": "Seleccione una celda para inspeccionar su texto completo…",
+    "caelcsv.prefs.always_on_top": "Siempre visible (Ctrl+Shift+P)",
+    "caelcsv.prefs.open_config_desc": "Abra su carpeta de configuración para temas personalizados o custom.css.",
+    "caelcsv.palette.placeholder": "Escriba un comando o @tema…",
+    "caelcsv.palette.cmd_always_on_top": "Activar o desactivar Siempre visible",
+    "caelcsv.toast.formula_note_edit": "Nota: el valor comienza con un disparador de fórmula (se neutralizará en copia/exportación segura).",
+    "caelcsv.toast.formula_warning_edit": "Advertencia: la celda comienza con un disparador de fórmula (se neutralizará en copia/exportación segura).",
+    "caelcsv.toast.formula_note_replace": "Nota: el valor reemplazado comienza con un disparador de fórmula (se neutralizará en copia/exportación segura).",
+    "caelcsv.toast.recent_cleared": "Se limpiaron los archivos recientes."
+  }
+}

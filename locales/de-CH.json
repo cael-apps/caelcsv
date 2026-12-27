@@ -1,0 +1,37 @@
+{
+  "_meta": {
+    "code": "de-CH",
+    "name": "German (Switzerland)",
+    "nativeName": "Deutsch (Schweiz)",
+    "dir": "ltr",
+    "fallback": "de-DE"
+  },
+  "strings": {
+    "caelcsv.a11y.dismiss_notice": "Hinweis schliessen",
+    "caelcsv.a11y.close_filter_bar": "Filterleiste schliessen",
+    "caelcsv.a11y.close_column_profile": "Spaltenprofil schliessen",
+    "caelcsv.a11y.resize_column": "Grösse der Spalte {name} ändern",
+    "caelcsv.a11y.close_rename_dialog": "Umbenennen-Dialog schliessen",
+    "caelcsv.menu.zoom_in": "Vergrössern",
+    "caelcsv.toolbar.save_title": "Speichern (Ctrl+S)",
+    "caelcsv.toolbar.reload_title": "Datei neu laden (Ctrl+R / F5)",
+    "caelcsv.toolbar.filter_title": "Tabelle filtern (Ctrl+F)",
+    "caelcsv.filter.case_sensitive_title": "Gross-/Kleinschreibung beachten",
+    "caelcsv.filter.prev_title": "Vorheriger Treffer (Shift+Enter)",
+    "caelcsv.filter.replace_toggle_title": "Suchen & Ersetzen ein-/ausblenden (Ctrl+H)",
+    "caelcsv.filter.close_title": "Filterleiste schliessen (Esc)",
+    "caelcsv.conflict.dismiss": "Schliessen",
+    "caelcsv.table.header_resize_title": "{name} (Alt+←/→ zum Ändern der Grösse)",
+    "caelcsv.profile.close_title": "Profilbereich schliessen",
+    "caelcsv.profile.type_float": "Fliesskomma",
+    "caelcsv.status.warn_ragged": "{count} unregelmässig",
+    "caelcsv.prefs.table_font_scale": "Schriftgrösse der Tabelle",
+    "caelcsv.prefs.header_default": "Erste Zeile standardmässig als Spaltenüberschriften behandeln",
+    "caelcsv.prefs.always_on_top": "Immer im Vordergrund (Ctrl+Shift+P)",
+    "caelcsv.dialog.selection_too_large_title": "Auswahl zu gross",
+    "caelcsv.dialog.paste_too_large_title": "Eingefügter Inhalt zu gross",
+    "caelcsv.toast.cell_size_limit": "Zellwert überschreitet die maximal bearbeitbare Grösse (200 KB).",
+    "caelcsv.toast.col_name_size_limit": "Spaltenname überschreitet die maximal bearbeitbare Grösse (200 KB).",
+    "caelcsv.toast.paste_size_limit": "Inhalt der Zwischenablage ist zu gross (max. ~900 KB)."
+  }
+}

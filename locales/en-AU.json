@@ -1,0 +1,10 @@
+{
+  "_meta": {
+    "code": "en-AU",
+    "name": "English (Australia)",
+    "nativeName": "English (Australia)",
+    "dir": "ltr",
+    "fallback": "en-GB"
+  },
+  "strings": {}
+}

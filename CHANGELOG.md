@@ -8,7 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Localization support powered by `cael-kit` `v0.3.3` (`cael-core::i18n` and `cael-ui` `i18n.js`, including globe icon on **Preferences → Language**), embedding gzip-compressed catalogs at build time for 5 seed locales: `en-US` (English US), `en-GB` (English UK sparse regional delta), `ar` (Arabic RTL with 6-form CLDR plurals), `uk` (Ukrainian with 4-form CLDR plurals), and `ja` (Japanese).
+- **47-Locale Full Pack:** Expanded built-in localization from the 5-locale seed to **47 embedded locales** (**40 full base locales + 7 sparse regional deltas**: `en-GB`, `en-CA`, `en-AU`, `es-419`, `fr-CA`, `de-CH`, `pt-PT`; explicitly excluding `ru` and `he`), including Persian (`fa`) RTL chrome mirroring, African (`sw`, `af`, `am`, `ha`, `yo`), and Asian (`ja`, `ko`, `zh-CN`, `zh-TW`, `hi`, `id`, `vi`, `th`) packs, and bumped `cael-core`, `cael-shell`, and `cael-ui` to `cael-kit` `v0.4.0`.
+- Localization support powered by `cael-kit` (`cael-core::i18n` and `cael-ui` `i18n.js`, including globe icon on **Preferences → Language**), embedding gzip-compressed catalogs at build time with lazy decompression.
 - **Preferences → Language** (`Ctrl+,`) with OS locale auto-detection (`language = "system"` in `config.toml`), live language switching and RTL chrome layout updates without restarting (keeping the CSV grid and raw cell inspector LTR), **Reload Locales**, **Open Locales Folder**, and clean JSON template export (`caelcsv-en-US.json` or the active locale).
 - Drop-in user locale catalog loading from `%APPDATA%\Cael\CaelCSV\locales\` / `~/.config/cael/caelcsv/locales/` and the shared publisher folder `%APPDATA%\Cael\locales\` / `~/.config/cael/locales/`, with strict UTF-8, JSON, BiDi, and size/count caps (safe DOM `textContent`/`setAttribute` and HTML/JSON escaping defend at render time; `check_locales.py` rejects HTML tags in CI/tests).
 - Localized CLI `--help` and `--register`/`--unregister` output (including registration errors), localized Column Profile stats, localized notice/confirmation dialogs, and localized `Default` / `High Contrast` theme names via `CaelUI.themeDisplayName` and `CaelUI.orderThemes`.
@@ -29,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **ARIA `role="grid"` accessibility & IPC hardening:** Roving `tabIndex`, arrow/`Home`/`End`/`PageUp`/`PageDown` navigation, `MAX_IPC_MESSAGE_BYTES` raised to `256 KiB` with `doc_version` guards on all mutating IPCs, and single-harness integration tests (`tests/integration/editor_integration.rs` and `tests/integration/fixtures_and_hostile.rs`).
 
 ### Changed
-- Upgraded `cael-core`, `cael-shell`, and `cael-ui` dependencies to `cael-kit` `v0.3.2` (toolbar/tab bar localization, alphabetical Preferences ordering, auto-formatted plural counts, RTL popovers, `.sb-metrics` LTR isolation, and localized `Default` / `High Contrast` theme names).
+- Upgraded `cael-core`, `cael-shell`, and `cael-ui` dependencies to `cael-kit` `v0.3.3` (toolbar/tab bar localization, alphabetical Preferences ordering, auto-formatted plural counts, RTL popovers, `.sb-metrics` LTR isolation, globe icon on **Preferences → Language**, and localized `Default` / `High Contrast` theme names).
 - Converted application chrome CSS to logical properties for RTL support while isolating CSV data grid cells, raw cell inspector text, file paths, and status-bar RAM metrics in LTR.
 
 ## [0.1.0] - 2026-12-25
