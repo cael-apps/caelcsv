@@ -2,7 +2,9 @@ use crate::config::CaelCsvConfig;
 use crate::APP_META;
 use cael_core::fonts::UserFontsPayload;
 use cael_core::i18n::{strip_unsafe_bidi_controls, I18nBootPayload, Localizer};
-use cael_core::themes::{load_custom_css, neutralize_style_close, resolve_theme_css, ThemeInfo};
+use cael_core::themes::{
+    load_custom_css, neutralize_style_close, resolve_theme_css, ThemeInfo, ThemeWarning,
+};
 use cael_core::util::{escape_html_text, strip_bidi_controls};
 use cael_shell::appearance::effective_theme_str;
 use cael_shell::csp::{build_csp, generate_nonce, safe_json_for_script_tag, CspOptions};
@@ -18,6 +20,7 @@ pub struct HtmlShellParams<'a> {
     pub system_dark: bool,
     pub version: &'a str,
     pub themes: &'a [ThemeInfo],
+    pub theme_warnings: &'a [ThemeWarning],
     pub is_registered: bool,
     pub initial_error: Option<&'a str>,
     pub localizer: &'a Localizer,
@@ -72,6 +75,7 @@ pub fn build_index_html(params: &HtmlShellParams<'_>) -> String {
         "licenseUrl": "https://opensource.org/license/mit",
         "iconUrl": "/icon-128.png",
         "themes": params.themes,
+        "themeWarnings": params.theme_warnings,
         "config": {
             "themeMode": params.cfg.theme_mode_str(),
             "colorTheme": params.cfg.color_theme,

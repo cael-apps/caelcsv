@@ -90,12 +90,14 @@
     busyLabel: "",
     config: Object.assign({}, BOOT.config || {}),
     themes: Array.isArray(BOOT.themes) ? BOOT.themes : [],
+    themeWarnings: Array.isArray(BOOT.themeWarnings) ? BOOT.themeWarnings : [],
     recentFiles: Array.isArray(BOOT.recentFiles) ? BOOT.recentFiles : [],
     isRegistered: Boolean(BOOT.isRegistered),
     systemFonts: null,
     loadingSystemFonts: false,
     userFonts: BOOT.userFonts || { generation: 0, families: [], faces: [], warnings: [] },
     activeFontPrefsApi: null,
+    activeThemeActionsApi: null,
   };
 
   function getSelectionBounds() {
@@ -3032,6 +3034,15 @@
             themeRow.appendChild(themeSel);
             panel.appendChild(themeRow);
 
+            state.activeThemeActionsApi = CaelUI.buildThemeActionsSection({
+              deferReloadStatus: true,
+              warnings: state.themeWarnings,
+              onOpenFolder: () => ipcSend("open_themes_folder", {}),
+              onExportCurrent: () => ipcSend("export_theme", {}),
+              onReload: () => ipcSend("reload_themes", {}),
+            });
+            panel.appendChild(state.activeThemeActionsApi.element);
+
             const checksRow = document.createElement("div");
             checksRow.className = "prefs-row";
             checksRow.appendChild(
@@ -3308,6 +3319,7 @@
       ],
       onClose: () => {
         state.activeFontPrefsApi = null;
+        state.activeThemeActionsApi = null;
       },
     });
   }
@@ -3875,6 +3887,7 @@
         const prevMetrics = Boolean(state.config.showMemoryMetrics);
         state.config = Object.assign(state.config, p);
         if (Array.isArray(p.themes)) state.themes = p.themes;
+        if (Array.isArray(p.themeWarnings)) state.themeWarnings = p.themeWarnings;
         if (typeof p.isRegistered === "boolean") state.isRegistered = p.isRegistered;
         applyConfigVisuals(state.config);
         renderToolbar();
@@ -3883,6 +3896,38 @@
           syncMemoryPolling();
         }
         updateStatusBar();
+        break;
+      }
+      case "themes_reloaded": {
+        if (Array.isArray(p.themes)) state.themes = p.themes;
+        if (Array.isArray(p.themeWarnings)) state.themeWarnings = p.themeWarnings;
+        if (typeof p.themeCss === "string") {
+          const styleEl = el("cael-theme-css");
+          if (styleEl) styleEl.textContent = p.themeCss;
+        }
+        if (typeof p.customCss === "string") {
+          const customEl = el("cael-custom-css");
+          if (customEl) customEl.textContent = p.customCss;
+        }
+        const themeSel = el("pref-color-theme");
+        if (themeSel) {
+          const current = state.config.colorTheme || "default";
+          themeSel.textContent = "";
+          CaelUI.orderThemes(state.themes).forEach((theme) => {
+            const opt = document.createElement("option");
+            opt.value = theme.id;
+            const label = CaelUI.themeDisplayName(theme);
+            opt.textContent = theme.is_user
+              ? tStr("caelcsv.prefs.theme_custom_suffix", "{name} (Custom)", { name: label })
+              : label;
+            themeSel.appendChild(opt);
+          });
+          themeSel.value = state.themes.some((t) => t.id === current) ? current : "default";
+        }
+        state.activeThemeActionsApi?.updateWarnings(
+          state.themeWarnings,
+          tStr("common.prefs.theme.reloaded", "Themes reloaded."),
+        );
         break;
       }
       case "fonts_listed": {

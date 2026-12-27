@@ -500,7 +500,7 @@ impl AppState {
     fn emit_config(&self, webview: &WebView) {
         let system_dark = windows_assoc::is_system_dark_mode();
         let eff_theme = effective_theme_str(self.cfg.theme_mode, system_dark);
-        let themes = themes::list_themes(&APP_META);
+        let theme_catalog = themes::load_themes(&APP_META);
         let theme_css = themes::resolve_theme_css(&APP_META, &self.cfg.color_theme);
         self.emit(
             webview,
@@ -523,7 +523,8 @@ impl AppState {
                 "zoomPercent": self.cfg.zoom_percent,
                 "language": self.cfg.language,
                 "isRegistered": windows_assoc::is_registered(&APP_META),
-                "themes": themes,
+                "themes": theme_catalog.themes,
+                "themeWarnings": theme_catalog.warnings,
             }),
         );
     }
@@ -1889,6 +1890,73 @@ impl AppState {
                         let _ = p.send_event(UserEvent::FontsListed(fonts));
                     });
             }
+            IncomingMessage::OpenThemesFolder => {
+                let dir = APP_META.themes_dir();
+                let open_res = cael_core::util::ensure_safe_dir(&dir)
+                    .and_then(|()| windows_assoc::open_folder(&dir));
+                if let Err(err) = open_res {
+                    self.emit_notice(
+                        webview,
+                        "warning",
+                        self.localizer.t("common.dialog.notice_title"),
+                        &err,
+                    );
+                }
+            }
+            IncomingMessage::ReloadThemes => {
+                themes::invalidate_themes_cache();
+                let theme_catalog = themes::load_themes(&APP_META);
+                let theme_css = themes::resolve_theme_css(&APP_META, &self.cfg.color_theme);
+                let custom_css = themes::load_custom_css(&APP_META);
+                self.apply_appearance(window, webview);
+                self.emit(
+                    webview,
+                    "themes_reloaded",
+                    &json!({
+                        "themes": theme_catalog.themes,
+                        "themeWarnings": theme_catalog.warnings,
+                        "themeCss": theme_css,
+                        "customCss": custom_css,
+                    }),
+                );
+                let toast_msg = self.localizer.t("common.prefs.theme.reloaded");
+                self.emit(webview, "toast", &json!({ "message": toast_msg }));
+            }
+            IncomingMessage::ExportTheme => {
+                let (suggested, css) =
+                    themes::build_export_theme_css(&APP_META, &self.cfg.color_theme);
+                let dir = APP_META.themes_dir();
+                let mut dialog = rfd::FileDialog::new()
+                    .add_filter("CSS", &["css"])
+                    .set_file_name(&suggested);
+                if cael_core::util::ensure_safe_dir(&dir).is_ok() {
+                    dialog = dialog.set_directory(&dir);
+                }
+                if let Some(target) = dialog.save_file() {
+                    match themes::write_exported_theme_atomic(&target, &css) {
+                        Ok(()) => {
+                            let fname = target
+                                .to_string_lossy()
+                                .rsplit(['/', '\\'])
+                                .next()
+                                .map(strip_bidi_controls)
+                                .unwrap_or_else(|| suggested.clone());
+                            let toast_msg = self
+                                .localizer
+                                .t_fmt("common.prefs.theme.exported", &[("file", fname.as_str())]);
+                            self.emit(webview, "toast", &json!({ "message": toast_msg }));
+                        }
+                        Err(err) => {
+                            self.emit_notice(
+                                webview,
+                                "warning",
+                                self.localizer.t("common.dialog.notice_title"),
+                                &err,
+                            );
+                        }
+                    }
+                }
+            }
             IncomingMessage::ReloadFonts => {
                 let payload = self
                     .user_fonts
@@ -3238,14 +3306,15 @@ fn serve_protocol_asset(
     match clean {
         "/" | "/index.html" => {
             let system_dark = windows_assoc::is_system_dark_mode();
-            let themes = themes::list_themes(&APP_META);
+            let theme_catalog = themes::load_themes(&APP_META);
             let (localizer, i18n_payload) = load_runtime_i18n(&cfg.language);
             let user_fonts_snap = user_fonts.snapshot();
             let html = build_index_html(&HtmlShellParams {
                 cfg,
                 system_dark,
                 version: APP_VERSION,
-                themes: &themes,
+                themes: &theme_catalog.themes,
+                theme_warnings: &theme_catalog.warnings,
                 is_registered: windows_assoc::is_registered(&APP_META),
                 initial_error,
                 localizer: &localizer,

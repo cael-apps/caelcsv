@@ -73,6 +73,9 @@ pub enum IncomingMessage {
     },
     OpenDefaultApps,
     OpenConfigDir,
+    OpenThemesFolder,
+    ReloadThemes,
+    ExportTheme,
     ListFonts,
     ReloadFonts,
     OpenFontsFolder,
@@ -501,6 +504,18 @@ mod tests {
         assert!(matches!(
             parse_ipc_message(r#"{"action":"open_fonts_folder"}"#),
             Some(IncomingMessage::OpenFontsFolder)
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"open_themes_folder"}"#),
+            Some(IncomingMessage::OpenThemesFolder)
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"reload_themes"}"#),
+            Some(IncomingMessage::ReloadThemes)
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"export_theme"}"#),
+            Some(IncomingMessage::ExportTheme)
         ));
     }
 }
