@@ -7,3 +7,6 @@ fixtures/generated/
 .DS_Store
 Thumbs.db
 .vscode/
+
+__pycache__/
+*.pyc

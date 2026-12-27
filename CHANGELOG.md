@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-27
+
+### Added
+- **Tier 2 Playwright UI Conformance Suite (`scripts/ci/cael_ui_conformance.py`, `examples/emit_ui_shell.rs`, `ui-test/`):** Emits the real Rust-rendered HTML shell and verifies 47 locales, RTL/LTR grid isolation, formula-neutralization warnings, column profiler `Intl.NumberFormat` stats, sort/filter smoke flows, CLDR plurals, 12 themes, Atkinson/custom font switching, BiDi-safe warnings, focus traps, `forced-colors`, and `prefers-reduced-motion` in a deduplicated Forgejo `ui` job.
+- **Manual Winget Publishing Workflow (`.github/workflows/winget.yml`):** Added `workflow_dispatch`-only Winget release workflow so pushing release tags never auto-submits Winget PRs.
+
+### Fixed
+- **Modal Focus Trap (`cael-kit v0.6.1`):** Updated `cael-core`, `cael-shell`, and `cael-ui` to `cael-kit v0.6.1` so `Tab`/`Shift+Tab` stay trapped inside `#palette-modal` and modals containing `tabindex="-1"` buttons.
+
 ### Added
 - **Hardened Dual-Dir Theme Drop-Ins (`cael-kit v0.6.0`):** Added shared publisher `%APPDATA%\Cael\themes\*.css` / `~/.config/cael/themes/*.css` support (app-specific overrides shared), pre-open symlink/UNC/ADS/size/UTF-8 hardening, **Open Themes Folder**, **Export Current Theme…**, **Reload Themes**, and inline BiDi-stripped theme warning diagnostics in **Preferences → Appearance**.
 - **Shared Atkinson Font System (`cael-kit v0.5.0`):** Switched default UI typography to **Atkinson Hyperlegible Next** and monospace typography to **Atkinson Hyperlegible Mono** (bundled offline variable `.woff2`, SIL OFL 1.1) with OS native fallback scripts immediately behind Atkinson. Added **UI Font** and **Monospace Font** pickers (lazy OS font enumeration), **Open Fonts Folder**, **Reload Fonts**, and basename-only BiDi-stripped load warnings in **Preferences → Appearance**, backed by hardened drop-in `fonts/` folders served via opaque `/cael/user-fonts/<id>` routes (`X-Content-Type-Options: nosniff`, `Cache-Control: no-store`). Added `THIRD_PARTY_LICENSES.md` and SIL OFL 1.1 attribution in **About**.

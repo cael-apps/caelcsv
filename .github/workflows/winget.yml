@@ -1,0 +1,44 @@
+name: Publish to Winget (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Stable release tag to publish to Winget (e.g. v0.2.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish-winget:
+    name: publish-winget
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate release tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag '$TAG' must be a stable semver tag like v0.2.1 (no prerelease suffix)."
+            exit 1
+          fi
+
+      - name: Verify WINGET_TOKEN secret
+        env:
+          TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::WINGET_TOKEN secret is not configured."
+            exit 1
+          fi
+
+      - name: Publish updated manifest to Winget
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
+        with:
+          identifier: Cael.CaelCSV
+          installers-regex: '\.exe$'
+          release-tag: ${{ inputs.tag }}
+          release-notes-url: https://github.com/${{ github.repository }}/releases/tag/${{ inputs.tag }}
+          token: ${{ secrets.WINGET_TOKEN }}

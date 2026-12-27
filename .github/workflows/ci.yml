@@ -116,7 +116,7 @@ jobs:
         id: frontend
         shell: pwsh
         run: |
-          $targets = @("assets/*.js", "assets/*.css", "themes/*.css") | Where-Object {
+          $targets = @("assets/*.js", "assets/*.css", "themes/*.css", "ui-test/*.js") | Where-Object {
             (Get-ChildItem -Path $_ -ErrorAction SilentlyContinue).Count -gt 0
           }
           $hasTargets = if ($targets.Count -gt 0) { "true" } else { "false" }
@@ -133,7 +133,7 @@ jobs:
         shell: pwsh
         run: |
           $paths = @()
-          foreach ($dir in @("assets", "themes")) {
+          foreach ($dir in @("assets", "themes", "ui-test")) {
             if (Test-Path $dir) {
               $paths += Get-ChildItem -Path $dir -Include *.js, *.css -File | ForEach-Object { $_.FullName }
             }

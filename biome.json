@@ -4,7 +4,8 @@
     "ignoreUnknown": true,
     "includes": [
       "assets/*.js",
-      "assets/*.css"
+      "assets/*.css",
+      "ui-test/*.js"
     ]
   },
   "formatter": {
