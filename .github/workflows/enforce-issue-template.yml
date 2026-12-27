@@ -1,0 +1,12 @@
+name: Enforce Issue Template
+
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  issues: write
+
+jobs:
+  enforce:
+    uses: cael-apps/.github/.github/workflows/enforce-issue-template.yml@main

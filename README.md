@@ -62,6 +62,8 @@ Place custom `<tag>.json` catalogs (named by canonical BCP 47 tag, e.g. `fr.json
 - **App-specific:** `%APPDATA%\Cael\CaelCSV\locales\` (Windows) / `~/.config/cael/caelcsv/locales/` (Linux)
 - **Shared publisher (all CaelApps):** `%APPDATA%\Cael\locales\` (Windows) / `~/.config/cael/locales/` (Linux)
 
+All non-English built-in catalogs were initially AI-translated — native-speaker corrections are welcome via issues, pull requests, or local drop-in overrides; see [`locales/README.md`](locales/README.md).
+
 ### Data Locations
 
 - Settings & recent files: `%APPDATA%\Cael\CaelCSV\config.toml` (Windows) / `~/.config/cael/caelcsv/config.toml` (Linux)
