@@ -68,6 +68,7 @@ All non-English built-in catalogs were initially AI-translated — native-speake
 
 - Settings & recent files: `%APPDATA%\Cael\CaelCSV\config.toml` (Windows) / `~/.config/cael/caelcsv/config.toml` (Linux)
 - Custom themes & CSS overrides: `%APPDATA%\Cael\CaelCSV\themes\*.css` and `custom.css` (Windows) / `~/.config/cael/caelcsv/themes/*.css` and `custom.css` (Linux)
+- Drop-in custom fonts (`.woff2`, `.ttf`, `.otf`): `%APPDATA%\Cael\CaelCSV\fonts\` and shared `%APPDATA%\Cael\fonts\` (Windows) / `~/.config/cael/caelcsv/fonts/` and shared `~/.config/cael/fonts/` (Linux)
 - Drop-in locale catalogs: `%APPDATA%\Cael\CaelCSV\locales\*.json` and shared `%APPDATA%\Cael\locales\*.json` (Windows) / `~/.config/cael/caelcsv/locales/*.json` and shared `~/.config/cael/locales/*.json` (Linux)
 - WebView profile cache: `%LOCALAPPDATA%\Cael\CaelCSV\WebView2` (Windows) / `~/.local/share/cael/caelcsv/WebKit` (Linux)
 
