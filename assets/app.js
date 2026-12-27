@@ -2277,8 +2277,10 @@
 
     const rowEntry = state.cache.get(state.selectedRow);
     const headers = state.summary.display_headers || state.summary.headers || [];
+    const rawColHeader = headers[state.selectedCol];
+    const hasRawColHeader = Boolean(rawColHeader);
     const colName = String(
-      headers[state.selectedCol] ||
+      rawColHeader ||
         tStr("caelcsv.table.column_n", "Column {index}", {
           index: formatNumber(state.selectedCol + 1),
         }),
@@ -2297,7 +2299,7 @@
         tStr("caelcsv.inspector.coord", "Row {row} · {column}"),
         {
           row: formatNumber(rowNum),
-          column: createLtrBdi(colName),
+          column: hasRawColHeader ? createLtrBdi(colName) : colName,
         },
       );
       const bounds = getSelectionBounds();
@@ -2771,19 +2773,29 @@
 
       const grid = document.createElement("div");
       grid.className = "profile-stats-grid";
-      const distinctText = col.is_capped
-        ? tStr("caelcsv.profile.distinct_capped", "{count}+ (cap)", {
-            count: formatNumber(col.distinct_count),
-          })
-        : formatNumber(col.distinct_count);
+      const distinctSpan = document.createElement("span");
+      distinctSpan.className = "profile-stat-val";
+      const distinctCountText = formatNumber(col.distinct_count);
+      if (col.is_capped) {
+        const distinctTpl = tStr("caelcsv.profile.distinct_capped", "{count}+ (cap)");
+        if (distinctTpl.includes("{count}+")) {
+          appendTemplateWithNodes(
+            distinctSpan,
+            distinctTpl.replaceAll("{count}+", "{__cael_count_plus__}"),
+            { __cael_count_plus__: createLtrBdi(`${distinctCountText}+`) },
+          );
+        } else {
+          appendTemplateWithNodes(distinctSpan, distinctTpl, {
+            count: createLtrBdi(distinctCountText),
+          });
+        }
+      } else {
+        distinctSpan.textContent = distinctCountText;
+      }
       const stats = [
         [tStr("caelcsv.profile.stat_non_empty", "Non-empty"), formatNumber(col.non_empty)],
         [tStr("caelcsv.profile.stat_empty", "Empty"), formatNumber(col.null_count)],
-        [
-          tStr("caelcsv.profile.stat_distinct", "Distinct"),
-          distinctText,
-          Boolean(col.is_capped),
-        ],
+        [tStr("caelcsv.profile.stat_distinct", "Distinct"), distinctSpan],
       ];
       if (typeof col.min === "number" && Number.isFinite(col.min)) {
         stats.push([tStr("caelcsv.profile.stat_min", "Min"), formatNumber(col.min), true]);
@@ -2802,8 +2814,13 @@
         const div = document.createElement("div");
         const k = document.createElement("span");
         k.textContent = `${label}: `;
-        const v = isolateLtr ? createLtrBdi(val, "profile-stat-val") : document.createElement("span");
-        if (!isolateLtr) {
+        let v;
+        if (val instanceof Node) {
+          v = val;
+        } else if (isolateLtr) {
+          v = createLtrBdi(val, "profile-stat-val");
+        } else {
+          v = document.createElement("span");
           v.className = "profile-stat-val";
           v.textContent = val;
         }
