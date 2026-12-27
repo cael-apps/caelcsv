@@ -11,7 +11,12 @@
   const FILTER_DEBOUNCE_MS = 180;
   const PROFILE_DEBOUNCE_MS = 250;
   const MAX_CELL_EDIT_BYTES = 200 * 1024;
+  const MAX_PASTE_IPC_BYTES = 900 * 1024;
+  const DEFAULT_COL_WIDTH = 168;
+  const MIN_COL_WIDTH = 56;
+  const MAX_COL_WIDTH = 720;
   const textEncoder = new TextEncoder();
+  let measureCtx = null;
 
   const state = {
     docVersion: 0,
@@ -25,6 +30,8 @@
     filterText: "",
     filterCol: null,
     caseSensitive: false,
+    replaceOpen: false,
+    wholeCell: false,
     editable: false,
     readOnlyReason: "",
     isUntitled: false,
@@ -37,11 +44,18 @@
     editingCell: null, // { viewRow, col, originalValue, inputEl, committing }
     pendingFocusCell: null, // { viewRow, col, scrollIntoView }
     inspectorOriginalVal: "",
+    colWidths: [],
+    rightAlignedCols: new Set(),
+    userAlignedCols: new Set(),
+    resizingCol: null,
     cache: new Map(), // view_row -> { num, cells }
     inFlightStart: -1,
     inFlightEnd: -1,
     selectedRow: -1,
     selectedCol: -1,
+    anchorRow: -1,
+    anchorCol: -1,
+    draggingSelection: false,
     profileOpen: false,
     profileLoadedForDoc: -1,
     profileStale: false,
@@ -56,6 +70,232 @@
     recentFiles: Array.isArray(BOOT.recentFiles) ? BOOT.recentFiles : [],
     isRegistered: Boolean(BOOT.isRegistered),
   };
+
+  function getSelectionBounds() {
+    if (state.selectedRow < 0 || state.selectedCol < 0) return null;
+    const ar = state.anchorRow >= 0 ? state.anchorRow : state.selectedRow;
+    const ac = state.anchorCol >= 0 ? state.anchorCol : state.selectedCol;
+    return {
+      r0: Math.min(ar, state.selectedRow),
+      r1: Math.max(ar, state.selectedRow),
+      c0: Math.min(ac, state.selectedCol),
+      c1: Math.max(ac, state.selectedCol),
+    };
+  }
+
+  function isMultiCellSelection() {
+    const b = getSelectionBounds();
+    return Boolean(b && (b.r1 > b.r0 || b.c1 > b.c0));
+  }
+
+  function updateSelectionClassesInDom() {
+    const bounds = getSelectionBounds();
+    const cells = document.querySelectorAll(".csv-table tbody td[data-col]");
+    cells.forEach((td) => {
+      const tr = td.parentElement;
+      const r = Number(tr?.getAttribute("data-view-row"));
+      const c = Number(td.getAttribute("data-col"));
+      const isActive = r === state.selectedRow && c === state.selectedCol;
+      const inRange = Boolean(
+        bounds && r >= bounds.r0 && r <= bounds.r1 && c >= bounds.c0 && c <= bounds.c1,
+      );
+      td.classList.toggle("cell-selected", isActive);
+      td.classList.toggle("cell-in-range", inRange && !isActive);
+      td.tabIndex = isActive ? 0 : -1;
+    });
+  }
+
+  function ensureColWidthsLength(colCount) {
+    while (state.colWidths.length < colCount) {
+      state.colWidths.push(DEFAULT_COL_WIDTH);
+    }
+    if (state.colWidths.length > colCount) {
+      state.colWidths.length = colCount;
+    }
+  }
+
+  function renderColGroup() {
+    const cg = el("table-colgroup");
+    if (!cg || !state.summary) return;
+    const colCount = Math.max(1, state.summary.col_count || 1);
+    ensureColWidthsLength(colCount);
+    cg.textContent = "";
+
+    const rnCol = document.createElement("col");
+    rnCol.className = "col-rownum-col";
+    cg.appendChild(rnCol);
+
+    for (let c = 0; c < colCount; c++) {
+      const col = document.createElement("col");
+      col.style.width = `${state.colWidths[c]}px`;
+      cg.appendChild(col);
+    }
+  }
+
+  function setColumnWidth(colIdx, px) {
+    if (!state.summary) return;
+    const clamped = Math.max(MIN_COL_WIDTH, Math.min(MAX_COL_WIDTH, Math.round(px)));
+    state.colWidths[colIdx] = clamped;
+    const cg = el("table-colgroup");
+    const colEl = cg?.children?.[colIdx + 1];
+    if (colEl instanceof HTMLElement) {
+      colEl.style.width = `${clamped}px`;
+    }
+  }
+
+  function autoFitColumn(colIdx) {
+    if (!state.summary) return;
+    if (!measureCtx) {
+      const canvas = document.createElement("canvas");
+      measureCtx = canvas.getContext("2d");
+    }
+    const headers = state.summary.display_headers || state.summary.headers || [];
+    const tableEl = el("data-table");
+    const font = tableEl ? getComputedStyle(tableEl).font : "12.5px system-ui, sans-serif";
+    if (measureCtx) measureCtx.font = font;
+
+    const measure = (txt) => {
+      const s = String(txt ?? "");
+      if (!measureCtx) return s.length * 8;
+      return measureCtx.measureText(s).width;
+    };
+
+    let maxW = measure(headers[colIdx] || `Column ${colIdx + 1}`) + 30;
+    let sampled = 0;
+    for (const entry of state.cache.values()) {
+      if (sampled >= 200) break;
+      const val = entry && Array.isArray(entry.cells) ? entry.cells[colIdx] : "";
+      const w = measure(val) + 22;
+      if (w > maxW) maxW = w;
+      sampled += 1;
+    }
+    setColumnWidth(colIdx, Math.max(72, Math.min(480, maxW)));
+  }
+
+  function resetAllColumnWidths() {
+    if (!state.summary) return;
+    const colCount = Math.max(1, state.summary.col_count || 1);
+    state.colWidths = new Array(colCount).fill(DEFAULT_COL_WIDTH);
+    renderColGroup();
+  }
+
+  function syncReplaceButtons() {
+    const canReplace = Boolean(state.summary) && state.editable;
+    const bOne = el("btn-replace-one");
+    const bAll = el("btn-replace-all");
+    if (bOne) bOne.disabled = !canReplace;
+    if (bAll) bAll.disabled = !canReplace;
+  }
+
+  function toggleReplaceBar(forceOpen) {
+    const bar = el("find-bar");
+    const row = el("replace-row");
+    const toggleBtn = el("btn-replace-toggle");
+    if (!bar || !row) return;
+    const next = typeof forceOpen === "boolean" ? forceOpen : !state.replaceOpen;
+    state.replaceOpen = next;
+    if (next) {
+      bar.classList.remove("hidden");
+    }
+    row.classList.toggle("hidden", !next);
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
+      toggleBtn.classList.toggle("active", next);
+    }
+    syncReplaceButtons();
+    renderToolbar();
+    if (next) {
+      const findInp = el("find-input");
+      if (findInp && !findInp.value) {
+        findInp.focus();
+      } else {
+        el("replace-input")?.focus();
+        el("replace-input")?.select();
+      }
+    }
+  }
+
+  function triggerFindMatch(backwards) {
+    if (!state.summary) return;
+    const needle = el("find-input")?.value || "";
+    if (!needle) return;
+    ipcSend("find_match", {
+      doc_version: state.docVersion,
+      query_id: state.queryId,
+      needle,
+      column: state.filterCol,
+      case_sensitive: state.caseSensitive,
+      whole_cell: state.wholeCell,
+      from_view_row: state.selectedRow >= 0 ? state.selectedRow : null,
+      from_col: state.selectedCol >= 0 ? state.selectedCol : null,
+      backwards: Boolean(backwards),
+    });
+  }
+
+  function triggerReplaceOne() {
+    if (!state.summary || !state.editable) return;
+    const needle = el("find-input")?.value || "";
+    if (!needle) return;
+    commitActiveEdit("none");
+    commitInspectorIfDirty();
+    ipcSend("replace_current", {
+      doc_version: state.docVersion,
+      query_id: state.queryId,
+      view_row: Math.max(state.selectedRow, 0),
+      col: Math.max(state.selectedCol, 0),
+      needle,
+      replacement: el("replace-input")?.value || "",
+      column: state.filterCol,
+      case_sensitive: state.caseSensitive,
+      whole_cell: state.wholeCell,
+    });
+  }
+
+  function triggerReplaceAll() {
+    if (!state.summary || !state.editable) return;
+    const needle = el("find-input")?.value || "";
+    if (!needle) return;
+    commitActiveEdit("none");
+    commitInspectorIfDirty();
+    ipcSend("replace_all", {
+      doc_version: state.docVersion,
+      query_id: state.queryId,
+      needle,
+      replacement: el("replace-input")?.value || "",
+      column: state.filterCol,
+      case_sensitive: state.caseSensitive,
+      whole_cell: state.wholeCell,
+    });
+  }
+
+  function triggerCopyRange(safe, format) {
+    const b = getSelectionBounds();
+    if (!state.summary || !b) return;
+    ipcSend("copy_range", {
+      doc_version: state.docVersion,
+      query_id: state.queryId,
+      r0: b.r0,
+      r1: b.r1,
+      c0: b.c0,
+      c1: b.c1,
+      safe: Boolean(safe),
+      format: format || "tsv",
+    });
+  }
+
+  function triggerClearRange() {
+    const b = getSelectionBounds();
+    if (!state.summary || !state.editable || !b) return;
+    commitActiveEdit("none");
+    ipcSend("clear_range", {
+      doc_version: state.docVersion,
+      query_id: state.queryId,
+      r0: b.r0,
+      r1: b.r1,
+      c0: b.c0,
+      c1: b.c1,
+    });
+  }
 
   const FORMULA_TRIGGER_RE = /^[=+\-@\uFF1D\uFF0B\uFF0D\uFF20]/;
 
@@ -332,6 +572,21 @@
     modal.classList.remove("hidden");
     CaelUI.activateModal(modal, "#rename-col-input", { onEscape: close });
     requestAnimationFrame(() => input.select());
+  }
+
+  function showDiagnosticBanner(text) {
+    const banner = el("diagnostic-banner");
+    const msg = el("diagnostic-banner-text");
+    if (!banner || !msg) return;
+    const s = String(text || "");
+    msg.textContent = s;
+    msg.title = s;
+    banner.classList.remove("hidden");
+  }
+
+  function hideDiagnosticBanner() {
+    const banner = el("diagnostic-banner");
+    if (banner) banner.classList.add("hidden");
   }
 
   function renderConflictBanner() {
@@ -775,32 +1030,57 @@
         onClick: () => triggerDeleteColumn(),
       },
       { type: "divider" },
-      {
-        label: "Copy Cell (Safe)",
-        disabled: !hasCell,
-        onClick: () => {
-          ipcSend("copy_cell", {
-            doc_version: state.docVersion,
-            query_id: state.queryId,
-            view_row: state.selectedRow,
-            col: state.selectedCol,
-            safe: true,
-          });
-        },
-      },
-      {
-        label: "Copy Cell (Raw)",
-        disabled: !hasCell,
-        onClick: () => {
-          ipcSend("copy_cell", {
-            doc_version: state.docVersion,
-            query_id: state.queryId,
-            view_row: state.selectedRow,
-            col: state.selectedCol,
-            safe: false,
-          });
-        },
-      },
+      ...(isMultiCellSelection()
+        ? [
+            {
+              label: "Copy Range (TSV Safe)",
+              shortcut: "Ctrl+C",
+              shortcutAria: "Control+C",
+              onClick: () => triggerCopyRange(true, "tsv"),
+            },
+            {
+              label: "Copy Range (TSV Raw)",
+              onClick: () => triggerCopyRange(false, "tsv"),
+            },
+            {
+              label: "Copy Range (CSV Safe)",
+              onClick: () => triggerCopyRange(true, "csv"),
+            },
+            {
+              label: "Clear Selected Cells",
+              shortcut: "Delete",
+              disabled: !canEdit,
+              onClick: () => triggerClearRange(),
+            },
+          ]
+        : [
+            {
+              label: "Copy Cell (Safe)",
+              disabled: !hasCell,
+              onClick: () => {
+                ipcSend("copy_cell", {
+                  doc_version: state.docVersion,
+                  query_id: state.queryId,
+                  view_row: state.selectedRow,
+                  col: state.selectedCol,
+                  safe: true,
+                });
+              },
+            },
+            {
+              label: "Copy Cell (Raw)",
+              disabled: !hasCell,
+              onClick: () => {
+                ipcSend("copy_cell", {
+                  doc_version: state.docVersion,
+                  query_id: state.queryId,
+                  view_row: state.selectedRow,
+                  col: state.selectedCol,
+                  safe: false,
+                });
+              },
+            },
+          ]),
       {
         label: "Copy Row (CSV Safe)",
         disabled: !hasRow,
@@ -824,6 +1104,12 @@
         shortcut: "Ctrl+F",
         shortcutAria: "Control+F",
         onClick: () => toggleFilterBar(true),
+      },
+      {
+        label: "Find & Replace…",
+        shortcut: "Ctrl+H",
+        shortcutAria: "Control+H",
+        onClick: () => toggleReplaceBar(true),
       },
     ];
   }
@@ -1245,6 +1531,7 @@
     }
 
     thead.textContent = "";
+    renderColGroup();
     const tr = document.createElement("tr");
     tr.setAttribute("role", "row");
     tr.setAttribute("aria-rowindex", "1");
@@ -1278,7 +1565,7 @@
       const labelSpan = document.createElement("span");
       labelSpan.className = "csv-th-label";
       labelSpan.textContent = labelText;
-      btn.title = labelText;
+      btn.title = `${labelText} (Alt+←/→ to resize)`;
 
       const glyph = document.createElement("span");
       glyph.className = "csv-sort-glyph";
@@ -1291,12 +1578,65 @@
       btn.addEventListener("click", () => {
         toggleSort(colIdx, labelText);
       });
+      btn.addEventListener("keydown", (e) => {
+        if (e.altKey && !e.ctrlKey && e.key === "ArrowRight") {
+          e.preventDefault();
+          setColumnWidth(colIdx, (state.colWidths[colIdx] || DEFAULT_COL_WIDTH) + 16);
+        } else if (e.altKey && !e.ctrlKey && e.key === "ArrowLeft") {
+          e.preventDefault();
+          setColumnWidth(colIdx, (state.colWidths[colIdx] || DEFAULT_COL_WIDTH) - 16);
+        } else if (e.altKey && !e.ctrlKey && e.key === "0") {
+          e.preventDefault();
+          setColumnWidth(colIdx, DEFAULT_COL_WIDTH);
+        }
+      });
       btn.addEventListener("contextmenu", (e) => {
         e.preventDefault();
         openColumnContextMenu(colIdx, btn.id);
       });
 
+      const resizer = document.createElement("span");
+      resizer.className = "csv-col-resizer";
+      resizer.setAttribute("role", "separator");
+      resizer.setAttribute("aria-orientation", "vertical");
+      resizer.setAttribute("aria-label", `Resize column ${labelText}`);
+      resizer.addEventListener("click", (e) => e.stopPropagation());
+      resizer.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        autoFitColumn(colIdx);
+      });
+      resizer.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const startX = e.clientX;
+        const startWidth = state.colWidths[colIdx] || DEFAULT_COL_WIDTH;
+        state.resizingCol = colIdx;
+        resizer.classList.add("resizing");
+        try {
+          resizer.setPointerCapture(e.pointerId);
+        } catch (_err) {}
+
+        const onMove = (ev) => {
+          setColumnWidth(colIdx, startWidth + (ev.clientX - startX));
+        };
+        const onUp = (ev) => {
+          resizer.classList.remove("resizing");
+          state.resizingCol = null;
+          resizer.removeEventListener("pointermove", onMove);
+          resizer.removeEventListener("pointerup", onUp);
+          resizer.removeEventListener("pointercancel", onUp);
+          try {
+            resizer.releasePointerCapture(ev.pointerId);
+          } catch (_err) {}
+        };
+        resizer.addEventListener("pointermove", onMove);
+        resizer.addEventListener("pointerup", onUp);
+        resizer.addEventListener("pointercancel", onUp);
+      });
+
       th.appendChild(btn);
+      th.appendChild(resizer);
       tr.appendChild(th);
     }
 
@@ -1310,6 +1650,7 @@
     const canDel = canEdit && (state.summary.col_count || 0) > 1;
     const headers = state.summary.display_headers || state.summary.headers || [];
     const labelText = String(headers[colIdx] || `Column ${colIdx + 1}`);
+    const isRightAligned = state.rightAlignedCols.has(colIdx);
     CaelUI.openMenuPopover({
       kind: `col_${colIdx}`,
       anchorId,
@@ -1319,6 +1660,28 @@
         {
           label: "Sort / Toggle Sort",
           onClick: () => toggleSort(colIdx, labelText),
+        },
+        {
+          label: "Auto-fit Column Width",
+          onClick: () => autoFitColumn(colIdx),
+        },
+        {
+          label: "Reset All Column Widths",
+          onClick: () => resetAllColumnWidths(),
+        },
+        {
+          label: "Align Right (Numeric)",
+          role: "menuitemcheckbox",
+          checked: isRightAligned,
+          onClick: () => {
+            state.userAlignedCols.add(colIdx);
+            if (isRightAligned) {
+              state.rightAlignedCols.delete(colIdx);
+            } else {
+              state.rightAlignedCols.add(colIdx);
+            }
+            renderVisibleRows();
+          },
         },
         { type: "divider" },
         {
@@ -1394,30 +1757,54 @@
           onClick: () => triggerDeleteColumn(colIdx),
         },
         { type: "divider" },
-        {
-          label: "Copy Cell (Safe)",
-          onClick: () => {
-            ipcSend("copy_cell", {
-              doc_version: state.docVersion,
-              query_id: state.queryId,
-              view_row: viewRow,
-              col: colIdx,
-              safe: true,
-            });
-          },
-        },
-        {
-          label: "Copy Cell (Raw)",
-          onClick: () => {
-            ipcSend("copy_cell", {
-              doc_version: state.docVersion,
-              query_id: state.queryId,
-              view_row: viewRow,
-              col: colIdx,
-              safe: false,
-            });
-          },
-        },
+        ...(isMultiCellSelection()
+          ? [
+              {
+                label: "Copy Range (TSV Safe)",
+                shortcut: "Ctrl+C",
+                onClick: () => triggerCopyRange(true, "tsv"),
+              },
+              {
+                label: "Copy Range (TSV Raw)",
+                onClick: () => triggerCopyRange(false, "tsv"),
+              },
+              {
+                label: "Copy Range (CSV Safe)",
+                onClick: () => triggerCopyRange(true, "csv"),
+              },
+              {
+                label: "Clear Selected Cells",
+                shortcut: "Delete",
+                disabled: !canEdit,
+                onClick: () => triggerClearRange(),
+              },
+            ]
+          : [
+              {
+                label: "Copy Cell (Safe)",
+                onClick: () => {
+                  ipcSend("copy_cell", {
+                    doc_version: state.docVersion,
+                    query_id: state.queryId,
+                    view_row: viewRow,
+                    col: colIdx,
+                    safe: true,
+                  });
+                },
+              },
+              {
+                label: "Copy Cell (Raw)",
+                onClick: () => {
+                  ipcSend("copy_cell", {
+                    doc_version: state.docVersion,
+                    query_id: state.queryId,
+                    view_row: viewRow,
+                    col: colIdx,
+                    safe: false,
+                  });
+                },
+              },
+            ]),
         {
           label: "Copy Row (CSV Safe)",
           onClick: () => {
@@ -1568,7 +1955,14 @@
         ? String(rowEntry.cells[state.selectedCol] ?? "")
         : "";
 
-    if (coordEl) coordEl.textContent = `Row ${formatNumber(rowNum)} · ${colName}`;
+    const bounds = getSelectionBounds();
+    let coordText = `Row ${formatNumber(rowNum)} · ${colName}`;
+    if (bounds && (bounds.r1 > bounds.r0 || bounds.c1 > bounds.c0)) {
+      const rSpan = bounds.r1 - bounds.r0 + 1;
+      const cSpan = bounds.c1 - bounds.c0 + 1;
+      coordText = `${formatNumber(rSpan)}×${formatNumber(cSpan)} cells · ${coordText}`;
+    }
+    if (coordEl) coordEl.textContent = coordText;
     state.inspectorOriginalVal = cellVal;
     if (valEl) {
       valEl.value = cellVal;
@@ -1580,14 +1974,14 @@
     if (btnRow) btnRow.disabled = false;
   }
 
-  function moveFocusBy(deltaRow, deltaCol) {
+  function moveFocusBy(deltaRow, deltaCol, extendSelection) {
     if (!state.summary || state.totalView === 0) return;
     const colCount = Math.max(1, state.summary.col_count || 1);
     const curRow = Math.max(state.selectedRow, 0);
     const curCol = Math.max(state.selectedCol, 0);
     const nextRow = Math.max(0, Math.min(state.totalView - 1, curRow + deltaRow));
     const nextCol = Math.max(0, Math.min(colCount - 1, curCol + deltaCol));
-    focusCell(nextRow, nextCol, true);
+    focusCell(nextRow, nextCol, true, extendSelection);
   }
 
   function applyMoveDir(baseRow, baseCol, moveDir) {
@@ -1620,13 +2014,20 @@
     }
   }
 
-  function focusCell(viewRow, colIdx, scrollIntoView) {
+  function focusCell(viewRow, colIdx, scrollIntoView, extendSelection) {
     if (!state.summary || state.totalView === 0) return;
     const colCount = Math.max(1, state.summary.col_count || 1);
     const r = Math.max(0, Math.min(state.totalView - 1, viewRow));
     const c = Math.max(0, Math.min(colCount - 1, colIdx));
-    state.selectedRow = r;
-    state.selectedCol = c;
+    if (extendSelection && state.anchorRow >= 0 && state.anchorCol >= 0) {
+      state.selectedRow = r;
+      state.selectedCol = c;
+    } else {
+      state.selectedRow = r;
+      state.selectedCol = c;
+      state.anchorRow = r;
+      state.anchorCol = c;
+    }
     if (scrollIntoView) ensureCellVisible(r);
     renderVisibleRows();
     const td = document.querySelector(
@@ -1855,13 +2256,44 @@
         td.textContent = val;
         td.tabIndex = v === rovingRow && c === rovingCol ? 0 : -1;
         if (val) td.title = val;
+        if (state.rightAlignedCols.has(c)) {
+          td.classList.add("cell-numeric");
+        }
+        const bounds = getSelectionBounds();
         if (v === state.selectedRow && c === state.selectedCol) {
           td.classList.add("cell-selected");
+        } else if (bounds && v >= bounds.r0 && v <= bounds.r1 && c >= bounds.c0 && c <= bounds.c1) {
+          td.classList.add("cell-in-range");
         }
         const rowIdx = v;
         const colIdx = c;
-        td.addEventListener("click", () => {
-          selectCell(rowIdx, colIdx, td);
+        td.addEventListener("mousedown", (e) => {
+          if (e.button !== 0 || state.editingCell) return;
+          if (e.shiftKey && state.anchorRow >= 0 && state.anchorCol >= 0) {
+            e.preventDefault();
+            state.selectedRow = rowIdx;
+            state.selectedCol = colIdx;
+            updateSelectionClassesInDom();
+            td.focus({ preventScroll: true });
+            updateCellInspector();
+          } else {
+            state.anchorRow = rowIdx;
+            state.anchorCol = colIdx;
+            state.selectedRow = rowIdx;
+            state.selectedCol = colIdx;
+            state.draggingSelection = true;
+            updateSelectionClassesInDom();
+            td.focus({ preventScroll: true });
+            updateCellInspector();
+          }
+        });
+        td.addEventListener("mouseenter", () => {
+          if (!state.draggingSelection || state.editingCell) return;
+          if (state.selectedRow === rowIdx && state.selectedCol === colIdx) return;
+          state.selectedRow = rowIdx;
+          state.selectedCol = colIdx;
+          updateSelectionClassesInDom();
+          updateCellInspector();
         });
         td.addEventListener("dblclick", () => {
           selectCell(rowIdx, colIdx, td);
@@ -1869,7 +2301,13 @@
         });
         td.addEventListener("contextmenu", (e) => {
           e.preventDefault();
-          selectCell(rowIdx, colIdx, td);
+          const b = getSelectionBounds();
+          const insideRange = Boolean(
+            b && rowIdx >= b.r0 && rowIdx <= b.r1 && colIdx >= b.c0 && colIdx <= b.c1,
+          );
+          if (!insideRange) {
+            selectCell(rowIdx, colIdx, td);
+          }
           openCellContextMenu(rowIdx, colIdx, td.id);
         });
         tr.appendChild(td);
@@ -1894,16 +2332,12 @@
   }
 
   function selectCell(viewRow, colIdx, tdEl) {
-    const prev = document.querySelector(".csv-table tbody td.cell-selected");
-    if (prev) {
-      prev.classList.remove("cell-selected");
-      prev.tabIndex = -1;
-    }
     state.selectedRow = viewRow;
     state.selectedCol = colIdx;
+    state.anchorRow = viewRow;
+    state.anchorCol = colIdx;
+    updateSelectionClassesInDom();
     if (tdEl) {
-      tdEl.classList.add("cell-selected");
-      tdEl.tabIndex = 0;
       tdEl.focus({ preventScroll: true });
     }
     updateCellInspector();
@@ -1929,7 +2363,17 @@
       body.appendChild(note);
     }
 
+    let seededNumericAlign = false;
     profile.columns.forEach((col) => {
+      if (
+        !state.userAlignedCols.has(col.index) &&
+        (col.inferred_type === "Integer" || col.inferred_type === "Float")
+      ) {
+        if (!state.rightAlignedCols.has(col.index)) {
+          state.rightAlignedCols.add(col.index);
+          seededNumericAlign = true;
+        }
+      }
       const card = document.createElement("article");
       card.className = "profile-col-card";
 
@@ -1999,6 +2443,9 @@
 
       body.appendChild(card);
     });
+    if (seededNumericAlign && state.summary) {
+      renderVisibleRows();
+    }
   }
 
   function toggleProfilePanel(forceOpen) {
@@ -2345,6 +2792,20 @@
       {
         mode: "commands",
         badge: "Cmd",
+        title: "Find & Replace…",
+        sub: "Ctrl+H",
+        run: () => toggleReplaceBar(true),
+      },
+      {
+        mode: "commands",
+        badge: "Cmd",
+        title: "Reset All Column Widths",
+        sub: "Layout",
+        run: () => resetAllColumnWidths(),
+      },
+      {
+        mode: "commands",
+        badge: "Cmd",
         title: "Toggle Column Profile",
         sub: "Analyzer",
         run: () => toggleProfilePanel(),
@@ -2434,6 +2895,7 @@
     const p = payload || {};
     switch (name) {
       case "load_started": {
+        hideDiagnosticBanner();
         setBusy(true, `Indexing ${p.display_name || "file"}…`);
         break;
       }
@@ -2469,6 +2931,11 @@
         state.selectedRow = state.totalView > 0 ? 0 : -1;
         state.selectedCol =
           p.summary && (p.summary.col_count || 0) > 0 && state.totalView > 0 ? 0 : -1;
+        state.anchorRow = state.selectedRow;
+        state.anchorCol = state.selectedCol;
+        state.colWidths = new Array(Math.max(1, p.summary?.col_count || 1)).fill(DEFAULT_COL_WIDTH);
+        state.rightAlignedCols.clear();
+        state.userAlignedCols.clear();
         state.pendingFocusCell = null;
         state.profileLoadedForDoc = -1;
         state.profileStale = false;
@@ -2476,7 +2943,13 @@
         el("empty-state")?.classList.add("hidden");
         el("table-shell")?.classList.remove("hidden");
         el("cell-inspector")?.classList.remove("hidden");
+        syncReplaceButtons();
         renderConflictBanner();
+        if (!state.editable && state.readOnlyReason) {
+          showDiagnosticBanner(state.readOnlyReason);
+        } else {
+          hideDiagnosticBanner();
+        }
         renderToolbar();
 
         const vp = el("table-viewport");
@@ -2501,6 +2974,7 @@
         if (p.doc_version !== state.docVersion) return;
         state.summary = p.summary;
         syncSummaryFlags(p.summary);
+        hideDiagnosticBanner();
         renderToolbar();
         updateStatusBar();
         renderTableHeader();
@@ -2578,6 +3052,7 @@
           state.selectedRow = state.totalView - 1;
         }
         const colCount = p.summary?.col_count || 0;
+        ensureColWidthsLength(Math.max(1, colCount));
         if (typeof p.focus_col === "number") {
           state.selectedCol = Math.max(0, Math.min(colCount - 1, p.focus_col));
         } else if (colCount === 0) {
@@ -2585,6 +3060,8 @@
         } else if (state.selectedCol >= colCount) {
           state.selectedCol = colCount - 1;
         }
+        state.anchorRow = state.selectedRow;
+        state.anchorCol = state.selectedCol;
         if (state.selectedRow >= 0 && state.selectedCol >= 0) {
           state.pendingFocusCell = {
             viewRow: state.selectedRow,
@@ -2596,6 +3073,7 @@
         if (el("filter-col")) {
           el("filter-col").value = state.filterCol === null ? "all" : String(state.filterCol);
         }
+        syncReplaceButtons();
         renderToolbar();
         renderTableHeader();
         updateStatusBar();
@@ -2758,6 +3236,23 @@
         });
         break;
       }
+      case "find_match_result": {
+        if (p.doc_version !== state.docVersion || p.query_id !== state.queryId) {
+          return;
+        }
+        if (p.found && typeof p.view_row === "number" && typeof p.col === "number") {
+          focusCell(p.view_row, p.col, true, false);
+          CaelUI.announce(
+            `Match at row ${p.view_row + 1}, column ${p.col + 1}${p.wrapped ? " (wrapped)" : ""}`,
+          );
+          if (p.wrapped) {
+            CaelUI.showToast("Wrapped around to match.");
+          }
+        } else {
+          CaelUI.showToast("No matching cells found.");
+        }
+        break;
+      }
       case "toast": {
         CaelUI.showToast(p.message || "");
         break;
@@ -2766,6 +3261,7 @@
   }
 
   function wireUi() {
+    el("diagnostic-banner-close")?.addEventListener("click", () => hideDiagnosticBanner());
     el("btn-empty-open")?.addEventListener("click", () => ipcSend("open_dialog"));
     el("btn-empty-new")?.addEventListener("click", () => triggerNewUntitled());
     el("btn-filter-close")?.addEventListener("click", () => toggleFilterBar(false));
@@ -2788,6 +3284,56 @@
     };
 
     el("find-input")?.addEventListener("input", scheduleFilter);
+    el("find-input")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        triggerFindMatch(e.shiftKey);
+      }
+    });
+    el("replace-input")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        triggerFindMatch(e.shiftKey);
+      }
+    });
+    el("btn-replace-toggle")?.addEventListener("click", () => toggleReplaceBar());
+    el("btn-find-next")?.addEventListener("click", () => triggerFindMatch(false));
+    el("btn-find-prev")?.addEventListener("click", () => triggerFindMatch(true));
+    el("btn-replace-one")?.addEventListener("click", () => triggerReplaceOne());
+    el("btn-replace-all")?.addEventListener("click", () => triggerReplaceAll());
+    el("replace-whole-cell")?.addEventListener("change", (e) => {
+      state.wholeCell = Boolean(e.target.checked);
+    });
+    window.addEventListener("mouseup", () => {
+      state.draggingSelection = false;
+    });
+    document.addEventListener("paste", (e) => {
+      if (!state.summary || !state.editable || state.editingCell) return;
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLElement &&
+        active.closest('input, textarea, select, [contenteditable="true"]')
+      ) {
+        return;
+      }
+      if (state.selectedRow < 0 || state.selectedCol < 0) return;
+      const raw = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
+      if (!raw) return;
+      e.preventDefault();
+      if (utf8ByteLength(raw) > MAX_PASTE_IPC_BYTES) {
+        CaelUI.showToast("Clipboard paste is too large (max ~900 KB).");
+        return;
+      }
+      const b = getSelectionBounds() || { r0: state.selectedRow, c0: state.selectedCol };
+      ipcSend("paste_grid", {
+        doc_version: state.docVersion,
+        query_id: state.queryId,
+        start_view_row: b.r0,
+        start_col: b.c0,
+        raw_text: raw,
+        expand_grid: true,
+      });
+    });
     el("filter-col")?.addEventListener("change", (e) => {
       state.filterCol = e.target.value === "all" ? null : Number(e.target.value);
       runQuery();
@@ -2859,44 +3405,73 @@
         ) {
           return;
         }
-        if (e.ctrlKey && e.key === "Home") {
+        if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "a") {
           e.preventDefault();
-          focusCell(0, 0, true);
+          state.anchorRow = 0;
+          state.anchorCol = 0;
+          state.selectedRow = state.totalView - 1;
+          state.selectedCol = Math.max(0, (state.summary.col_count || 1) - 1);
+          updateSelectionClassesInDom();
+          updateCellInspector();
+        } else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "c") {
+          const sel = window.getSelection();
+          if (sel && String(sel).length > 0) return;
+          e.preventDefault();
+          if (isMultiCellSelection()) {
+            triggerCopyRange(true, "tsv");
+          } else if (state.selectedRow >= 0 && state.selectedCol >= 0) {
+            ipcSend("copy_cell", {
+              doc_version: state.docVersion,
+              query_id: state.queryId,
+              view_row: state.selectedRow,
+              col: state.selectedCol,
+              safe: true,
+            });
+          }
+        } else if (e.ctrlKey && e.key === "Home") {
+          e.preventDefault();
+          focusCell(0, 0, true, e.shiftKey);
         } else if (e.ctrlKey && e.key === "End") {
           e.preventDefault();
-          focusCell(state.totalView - 1, Math.max(0, (state.summary.col_count || 1) - 1), true);
+          focusCell(
+            state.totalView - 1,
+            Math.max(0, (state.summary.col_count || 1) - 1),
+            true,
+            e.shiftKey,
+          );
         } else if (e.key === "ArrowDown") {
           e.preventDefault();
-          moveFocusBy(1, 0);
+          moveFocusBy(1, 0, e.shiftKey);
         } else if (e.key === "ArrowUp") {
           e.preventDefault();
-          moveFocusBy(-1, 0);
+          moveFocusBy(-1, 0, e.shiftKey);
         } else if (e.key === "ArrowRight") {
           e.preventDefault();
-          moveFocusBy(0, 1);
+          moveFocusBy(0, 1, e.shiftKey);
         } else if (e.key === "ArrowLeft") {
           e.preventDefault();
-          moveFocusBy(0, -1);
+          moveFocusBy(0, -1, e.shiftKey);
         } else if (e.key === "Home") {
           e.preventDefault();
-          focusCell(Math.max(0, state.selectedRow), 0, true);
+          focusCell(Math.max(state.selectedRow, 0), 0, true, e.shiftKey);
         } else if (e.key === "End") {
           e.preventDefault();
           focusCell(
-            Math.max(0, state.selectedRow),
+            Math.max(state.selectedRow, 0),
             Math.max(0, (state.summary.col_count || 1) - 1),
             true,
+            e.shiftKey,
           );
         } else if (e.key === "PageDown") {
           e.preventDefault();
           const vp = el("table-viewport");
           const pageRows = Math.max(1, Math.floor((vp?.clientHeight || 400) / getRowHeight() - 1));
-          moveFocusBy(pageRows, 0);
+          moveFocusBy(pageRows, 0, e.shiftKey);
         } else if (e.key === "PageUp") {
           e.preventDefault();
           const vp = el("table-viewport");
           const pageRows = Math.max(1, Math.floor((vp?.clientHeight || 400) / getRowHeight() - 1));
-          moveFocusBy(-pageRows, 0);
+          moveFocusBy(-pageRows, 0, e.shiftKey);
         } else if ((e.key === "F2" || e.key === "Enter") && !e.ctrlKey && !e.altKey) {
           if (state.editable && state.selectedRow >= 0 && state.selectedCol >= 0) {
             e.preventDefault();
@@ -2905,20 +3480,24 @@
         } else if ((e.key === "Delete" || e.key === "Backspace") && !e.ctrlKey && !e.altKey) {
           if (state.editable && state.selectedRow >= 0 && state.selectedCol >= 0) {
             e.preventDefault();
-            const entry = state.cache.get(state.selectedRow);
-            const cur =
-              entry && Array.isArray(entry.cells)
-                ? String(entry.cells[state.selectedCol] ?? "")
-                : "";
-            if (cur !== "") {
-              ipcSend("edit_cell", {
-                doc_version: state.docVersion,
-                query_id: state.queryId,
-                view_row: state.selectedRow,
-                col: state.selectedCol,
-                value: "",
-                move_dir: "none",
-              });
+            if (isMultiCellSelection()) {
+              triggerClearRange();
+            } else {
+              const entry = state.cache.get(state.selectedRow);
+              const cur =
+                entry && Array.isArray(entry.cells)
+                  ? String(entry.cells[state.selectedCol] ?? "")
+                  : "";
+              if (cur !== "") {
+                ipcSend("edit_cell", {
+                  doc_version: state.docVersion,
+                  query_id: state.queryId,
+                  view_row: state.selectedRow,
+                  col: state.selectedCol,
+                  value: "",
+                  move_dir: "none",
+                });
+              }
             }
           }
         } else if ((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu") {
@@ -2990,6 +3569,11 @@
       onZoomOut: () => adjustZoom(-10),
       onZoomReset: () => setZoomPercent(100),
       extra: (e, { inEditable, ctrl, key }) => {
+        if (ctrl && !e.shiftKey && key === "h") {
+          e.preventDefault();
+          toggleReplaceBar(true);
+          return;
+        }
         if (inEditable || state.editingCell) return;
         if (ctrl && !e.shiftKey && key === "z") {
           e.preventDefault();

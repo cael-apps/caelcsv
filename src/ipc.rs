@@ -1,7 +1,7 @@
 use serde::Deserialize;
 
-/// Maximum accepted size for a single incoming IPC JSON message (256 KiB).
-pub const MAX_IPC_MESSAGE_BYTES: usize = 256 * 1024;
+/// Maximum accepted size for a single incoming IPC JSON message (1 MiB).
+pub const MAX_IPC_MESSAGE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -137,6 +137,65 @@ pub enum IncomingMessage {
     ResolveConflict {
         doc_version: u64,
         resolution: String,
+    },
+    CopyRange {
+        doc_version: u64,
+        query_id: u64,
+        r0: usize,
+        r1: usize,
+        c0: usize,
+        c1: usize,
+        safe: bool,
+        #[serde(default)]
+        format: Option<String>,
+    },
+    ClearRange {
+        doc_version: u64,
+        query_id: u64,
+        r0: usize,
+        r1: usize,
+        c0: usize,
+        c1: usize,
+    },
+    PasteGrid {
+        doc_version: u64,
+        query_id: u64,
+        start_view_row: usize,
+        start_col: usize,
+        raw_text: String,
+        #[serde(default)]
+        expand_grid: bool,
+    },
+    FindMatch {
+        doc_version: u64,
+        query_id: u64,
+        needle: String,
+        column: Option<usize>,
+        case_sensitive: bool,
+        whole_cell: bool,
+        from_view_row: Option<usize>,
+        from_col: Option<usize>,
+        backwards: bool,
+    },
+    ReplaceCurrent {
+        doc_version: u64,
+        query_id: u64,
+        view_row: usize,
+        col: usize,
+        needle: String,
+        replacement: String,
+        column: Option<usize>,
+        case_sensitive: bool,
+        whole_cell: bool,
+    },
+    ReplaceAll {
+        doc_version: u64,
+        query_id: u64,
+        needle: String,
+        replacement: String,
+        column: Option<usize>,
+        case_sensitive: bool,
+        whole_cell: bool,
     },
 }
 
@@ -321,6 +380,75 @@ mod tests {
                 r#"{"action":"resolve_conflict","doc_version":4,"resolution":"keep"}"#
             ),
             Some(IncomingMessage::ResolveConflict { doc_version: 4, .. })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"copy_range","doc_version":4,"query_id":1,"r0":0,"r1":2,"c0":1,"c1":3,"safe":true,"format":"tsv"}"#
+            ),
+            Some(IncomingMessage::CopyRange {
+                doc_version: 4,
+                query_id: 1,
+                r0: 0,
+                r1: 2,
+                c0: 1,
+                c1: 3,
+                safe: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"clear_range","doc_version":4,"query_id":1,"r0":0,"r1":1,"c0":0,"c1":2}"#
+            ),
+            Some(IncomingMessage::ClearRange {
+                doc_version: 4,
+                r1: 1,
+                c1: 2,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"paste_grid","doc_version":4,"query_id":1,"start_view_row":0,"start_col":1,"raw_text":"a\tb\n1\t2","expand_grid":true}"#
+            ),
+            Some(IncomingMessage::PasteGrid {
+                doc_version: 4,
+                start_col: 1,
+                expand_grid: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"find_match","doc_version":4,"query_id":0,"needle":"foo","column":null,"case_sensitive":false,"whole_cell":true,"from_view_row":0,"from_col":0,"backwards":false}"#
+            ),
+            Some(IncomingMessage::FindMatch {
+                doc_version: 4,
+                whole_cell: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"replace_current","doc_version":4,"query_id":0,"view_row":1,"col":2,"needle":"a","replacement":"b","column":null,"case_sensitive":false,"whole_cell":false}"#
+            ),
+            Some(IncomingMessage::ReplaceCurrent {
+                doc_version: 4,
+                view_row: 1,
+                col: 2,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"replace_all","doc_version":4,"query_id":0,"needle":"a","replacement":"b","column":0,"case_sensitive":true,"whole_cell":false}"#
+            ),
+            Some(IncomingMessage::ReplaceAll {
+                doc_version: 4,
+                column: Some(0),
+                case_sensitive: true,
+                ..
+            })
         ));
 
         let pad = "x".repeat(MAX_IPC_MESSAGE_BYTES);

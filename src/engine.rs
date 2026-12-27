@@ -805,24 +805,35 @@ impl CsvDocument {
     pub fn read_only_reason(&self) -> Option<String> {
         if self.file_size > MAX_EDITABLE_BYTES {
             return Some(format!(
-                "File exceeds {} MB edit limit",
+                "File exceeds {} MiB editing limit (read-only fast mode).",
                 MAX_EDITABLE_BYTES / (1024 * 1024)
             ));
         }
         if self.data_row_count() > MAX_EDITABLE_ROWS {
-            return Some(format!("File exceeds {} row edit limit", MAX_EDITABLE_ROWS));
+            return Some(format!(
+                "File exceeds {} row editing limit (read-only fast mode).",
+                MAX_EDITABLE_ROWS
+            ));
         }
         if self.diagnostics.field_truncated {
-            return Some("Oversized row or field was truncated".to_string());
+            return Some(
+                "Oversized row or field was truncated (read-only to prevent data loss)."
+                    .to_string(),
+            );
         }
         if self.diagnostics.column_limit_hit {
-            return Some("Column limit exceeded".to_string());
+            return Some("Column limit exceeded (read-only to prevent data loss).".to_string());
         }
         if self.diagnostics.unclosed_quote_recovered {
-            return Some("Unclosed quote was recovered during parse".to_string());
+            return Some(
+                "Unclosed quote was recovered during parse (read-only to prevent data loss)."
+                    .to_string(),
+            );
         }
         if self.diagnostics.invalid_utf8_bytes_replaced > 0 {
-            return Some("File contains invalid UTF-8 bytes".to_string());
+            return Some(
+                "File contains invalid UTF-8 bytes (read-only to prevent data loss).".to_string(),
+            );
         }
         None
     }

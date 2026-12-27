@@ -26,14 +26,18 @@ use cael_shell::window::{
 };
 use cael_ui::get_asset;
 use caelcsv::config::CaelCsvConfig;
-use caelcsv::editor::{save_bytes_to_target, ColumnShift, EditableTable, UndoRedoKind};
+use caelcsv::editor::{
+    cell_matches_find, parse_clipboard_grid, replace_in_cell, save_bytes_to_target, ColumnShift,
+    EditableTable, UndoRedoKind, MAX_BATCH_CELLS,
+};
 use caelcsv::engine::{
     parse_delimiter_choice, CsvDocument, CsvError, DocumentSummary, QueryParams,
     MAX_EDITABLE_BYTES, MAX_FILE_BYTES, MAX_ROW_SLICE,
 };
 use caelcsv::export::{
     export_filtered_csv_default, export_rows_as_safe_csv, format_delimited_row, format_safe_cell,
-    format_safe_csv_row, is_formula_injection_risk, is_non_numeric_formula_risk,
+    format_safe_csv_row, format_safe_tsv_row, is_formula_injection_risk,
+    is_non_numeric_formula_risk,
 };
 use caelcsv::html::{build_index_html, HtmlShellParams};
 use caelcsv::ipc::{
@@ -459,6 +463,184 @@ impl AppState {
                     }
                 }
             }));
+        }
+    }
+
+    fn find_next_match(
+        &self,
+        needle: &str,
+        column: Option<usize>,
+        case_sensitive: bool,
+        whole_cell: bool,
+        from: Option<(usize, usize)>,
+        backwards: bool,
+    ) -> Option<(usize, usize, bool)> {
+        if needle.is_empty() {
+            return None;
+        }
+        let doc = self.current_doc.as_ref()?;
+        let total_view = self
+            .filtered_indices
+            .as_ref()
+            .map_or_else(|| doc.data_row_count(), |v| v.len());
+        let col_count = match doc {
+            DocumentBacking::Indexed(d) => d.col_count,
+            DocumentBacking::Editable(t) => t.read().unwrap_or_else(|e| e.into_inner()).col_count,
+        };
+        if total_view == 0 || col_count == 0 {
+            return None;
+        }
+        let (c_lo, c_hi) = match column {
+            Some(c) if c < col_count => (c, c + 1),
+            Some(_) => return None,
+            None => (0, col_count),
+        };
+
+        let fetch_batch = |start: usize, end: usize| -> Vec<Vec<String>> {
+            match self.filtered_indices.as_ref() {
+                Some(indices) => doc.read_data_rows_by_indices(&indices[start..end]),
+                None => doc.row_slice(start, end - start),
+            }
+        };
+
+        const BATCH: usize = 512;
+
+        if !backwards {
+            let (start_r, after_c) = match from {
+                Some((r, c)) if r < total_view => (r, Some(c)),
+                _ => (0, None),
+            };
+            // Pass 1: [start_r .. total_view)
+            let mut pos = start_r;
+            while pos < total_view {
+                let end = (pos + BATCH).min(total_view);
+                let rows = fetch_batch(pos, end);
+                for (offset, row) in rows.iter().enumerate() {
+                    let vr = pos + offset;
+                    let first_c = if vr == start_r {
+                        after_c.map_or(c_lo, |c| (c + 1).max(c_lo))
+                    } else {
+                        c_lo
+                    };
+                    for c in first_c..c_hi {
+                        let cell = row.get(c).map(String::as_str).unwrap_or("");
+                        if cell_matches_find(cell, needle, case_sensitive, whole_cell) {
+                            return Some((vr, c, false));
+                        }
+                    }
+                }
+                pos = end;
+            }
+            // Pass 2 (wrap): [0 ..= start_r]
+            let wrap_end = (start_r + 1).min(total_view);
+            let mut pos = 0;
+            while pos < wrap_end {
+                let end = (pos + BATCH).min(wrap_end);
+                let rows = fetch_batch(pos, end);
+                for (offset, row) in rows.iter().enumerate() {
+                    let vr = pos + offset;
+                    let last_c = if vr == start_r {
+                        match after_c {
+                            Some(c) => (c + 1).min(c_hi),
+                            None => c_lo,
+                        }
+                    } else {
+                        c_hi
+                    };
+                    for c in c_lo..last_c {
+                        let cell = row.get(c).map(String::as_str).unwrap_or("");
+                        if cell_matches_find(cell, needle, case_sensitive, whole_cell) {
+                            return Some((vr, c, true));
+                        }
+                    }
+                }
+                pos = end;
+            }
+            None
+        } else {
+            let (start_r, before_c) = match from {
+                Some((r, c)) if r < total_view => (r, Some(c)),
+                _ => (total_view - 1, None),
+            };
+            // Pass 1 (reverse): [0 ..= start_r]
+            let mut end = start_r + 1;
+            while end > 0 {
+                let pos = end.saturating_sub(BATCH);
+                let rows = fetch_batch(pos, end);
+                for (offset, row) in rows.iter().enumerate().rev() {
+                    let vr = pos + offset;
+                    let hi = if vr == start_r {
+                        before_c.map_or(c_hi, |c| c.min(c_hi))
+                    } else {
+                        c_hi
+                    };
+                    for c in (c_lo..hi).rev() {
+                        let cell = row.get(c).map(String::as_str).unwrap_or("");
+                        if cell_matches_find(cell, needle, case_sensitive, whole_cell) {
+                            return Some((vr, c, false));
+                        }
+                    }
+                }
+                end = pos;
+            }
+            // Pass 2 (wrap reverse): [start_r .. total_view)
+            let mut end = total_view;
+            while end > start_r {
+                let pos = end.saturating_sub(BATCH).max(start_r);
+                let rows = fetch_batch(pos, end);
+                for (offset, row) in rows.iter().enumerate().rev() {
+                    let vr = pos + offset;
+                    let lo = if vr == start_r {
+                        before_c.map_or(c_hi, |c| c.max(c_lo))
+                    } else {
+                        c_lo
+                    };
+                    for c in (lo..c_hi).rev() {
+                        let cell = row.get(c).map(String::as_str).unwrap_or("");
+                        if cell_matches_find(cell, needle, case_sensitive, whole_cell) {
+                            return Some((vr, c, true));
+                        }
+                    }
+                }
+                end = pos;
+            }
+            None
+        }
+    }
+
+    fn emit_find_match(
+        &self,
+        webview: &WebView,
+        doc_version: u64,
+        query_id: u64,
+        found: Option<(usize, usize, bool)>,
+    ) {
+        match found {
+            Some((view_row, col, wrapped)) => {
+                self.emit(
+                    webview,
+                    "find_match_result",
+                    &json!({
+                        "doc_version": doc_version,
+                        "query_id": query_id,
+                        "found": true,
+                        "view_row": view_row,
+                        "col": col,
+                        "wrapped": wrapped,
+                    }),
+                );
+            }
+            None => {
+                self.emit(
+                    webview,
+                    "find_match_result",
+                    &json!({
+                        "doc_version": doc_version,
+                        "query_id": query_id,
+                        "found": false,
+                    }),
+                );
+            }
         }
     }
 
@@ -2035,6 +2217,7 @@ impl AppState {
                         && matches!(
                             outcome.kind,
                             UndoRedoKind::Cell
+                                | UndoRedoKind::BatchCells
                                 | UndoRedoKind::InsertRow
                                 | UndoRedoKind::DeleteRow
                                 | UndoRedoKind::DeleteColumn
@@ -2077,6 +2260,7 @@ impl AppState {
                         && matches!(
                             outcome.kind,
                             UndoRedoKind::Cell
+                                | UndoRedoKind::BatchCells
                                 | UndoRedoKind::InsertRow
                                 | UndoRedoKind::DeleteRow
                                 | UndoRedoKind::DeleteColumn
@@ -2133,6 +2317,566 @@ impl AppState {
                         let _ = self.save_document(window, webview, true);
                     }
                     _ => {}
+                }
+            }
+            IncomingMessage::CopyRange {
+                doc_version,
+                query_id,
+                r0,
+                r1,
+                c0,
+                c1,
+                safe,
+                format,
+            } => {
+                if doc_version != self.doc_version || query_id != self.last_query_id {
+                    return;
+                }
+                let Some(doc) = self.current_doc.as_ref() else {
+                    return;
+                };
+                let total_view = self
+                    .filtered_indices
+                    .as_ref()
+                    .map_or_else(|| doc.data_row_count(), |v| v.len());
+                let col_count = match doc {
+                    DocumentBacking::Indexed(d) => d.col_count,
+                    DocumentBacking::Editable(t) => {
+                        t.read().unwrap_or_else(|e| e.into_inner()).col_count
+                    }
+                };
+                if total_view == 0 || col_count == 0 {
+                    return;
+                }
+                let r_min = r0.min(r1).min(total_view - 1);
+                let r_max = r0.max(r1).min(total_view - 1);
+                let c_min = c0.min(c1).min(col_count - 1);
+                let c_max = c0.max(c1).min(col_count - 1);
+                let row_span = r_max - r_min + 1;
+                let col_span = c_max - c_min + 1;
+                if row_span.saturating_mul(col_span) > MAX_BATCH_CELLS {
+                    self.emit_notice(
+                        webview,
+                        "warning",
+                        "Selection Too Large",
+                        &format!("Cannot copy more than {} cells at once.", MAX_BATCH_CELLS),
+                    );
+                    return;
+                }
+                let rows = match self.filtered_indices.as_ref() {
+                    Some(indices) => doc.read_data_rows_by_indices(&indices[r_min..=r_max]),
+                    None => doc.row_slice(r_min, row_span),
+                };
+                let as_csv = format.as_deref() == Some("csv");
+                let mut lines = Vec::with_capacity(rows.len());
+                for row in &rows {
+                    let slice: Vec<&str> = (c_min..=c_max)
+                        .map(|c| row.get(c).map(String::as_str).unwrap_or(""))
+                        .collect();
+                    let line = match (as_csv, safe) {
+                        (true, true) => format_safe_csv_row(&slice),
+                        (true, false) => format_delimited_row(&slice, b','),
+                        (false, true) => format_safe_tsv_row(&slice),
+                        (false, false) => format_delimited_row(&slice, b'\t'),
+                    };
+                    lines.push(line);
+                }
+                let text = lines.join("\n");
+                let mode_label = match (as_csv, safe) {
+                    (true, true) => "formula-safe CSV",
+                    (true, false) => "raw CSV",
+                    (false, true) => "formula-safe TSV",
+                    (false, false) => "raw TSV",
+                };
+                self.emit(
+                    webview,
+                    "clipboard_write",
+                    &json!({
+                        "text": text,
+                        "toast": format!("Copied {row_span}×{col_span} range ({mode_label})."),
+                    }),
+                );
+            }
+            IncomingMessage::ClearRange {
+                doc_version,
+                query_id,
+                r0,
+                r1,
+                c0,
+                c1,
+            } => {
+                if doc_version != self.doc_version || query_id != self.last_query_id {
+                    return;
+                }
+                let Some(table_arc) = self.ensure_editable(webview) else {
+                    return;
+                };
+                let (total_view, col_count) = {
+                    let t = table_arc.read().unwrap_or_else(|e| e.into_inner());
+                    let tv = self
+                        .filtered_indices
+                        .as_ref()
+                        .map_or_else(|| t.data_row_count(), |v| v.len());
+                    (tv, t.col_count)
+                };
+                if total_view == 0 || col_count == 0 {
+                    return;
+                }
+                let r_min = r0.min(r1).min(total_view - 1);
+                let r_max = r0.max(r1).min(total_view - 1);
+                let c_min = c0.min(c1).min(col_count - 1);
+                let c_max = c0.max(c1).min(col_count - 1);
+                let cell_count = (r_max - r_min + 1).saturating_mul(c_max - c_min + 1);
+                if cell_count > MAX_BATCH_CELLS {
+                    self.emit_notice(
+                        webview,
+                        "warning",
+                        "Selection Too Large",
+                        &format!("Cannot clear more than {} cells at once.", MAX_BATCH_CELLS),
+                    );
+                    return;
+                }
+                let mut edits = Vec::with_capacity(cell_count);
+                for vr in r_min..=r_max {
+                    if let Some(data_idx) = self.map_view_to_data_row(vr) {
+                        for c in c_min..=c_max {
+                            edits.push((data_idx, c, String::new()));
+                        }
+                    }
+                }
+                let result = {
+                    let mut t = table_arc.write().unwrap_or_else(|e| e.into_inner());
+                    t.apply_cell_batch(edits, 0, 0).map(|s| (s, t.summary()))
+                };
+                match result {
+                    Ok((stats, summary)) => {
+                        if stats.changed_cells > 0 {
+                            self.emit_table_mutated(
+                                window,
+                                webview,
+                                "clear_range",
+                                &summary,
+                                Some(r_min),
+                                Some(c_min),
+                            );
+                            self.emit(
+                                webview,
+                                "toast",
+                                &json!({ "message": format!("Cleared {} cells.", stats.changed_cells) }),
+                            );
+                            if !self.last_query_params.is_identity() {
+                                self.trigger_internal_requery(proxy, webview, None);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        self.emit_notice(
+                            webview,
+                            "warning",
+                            "Cannot Clear Range",
+                            &err.to_string(),
+                        );
+                    }
+                }
+            }
+            IncomingMessage::PasteGrid {
+                doc_version,
+                query_id,
+                start_view_row,
+                start_col,
+                raw_text,
+                expand_grid,
+            } => {
+                if doc_version != self.doc_version || query_id != self.last_query_id {
+                    return;
+                }
+                let Some(table_arc) = self.ensure_editable(webview) else {
+                    return;
+                };
+                let fallback_delim = {
+                    let t = table_arc.read().unwrap_or_else(|e| e.into_inner());
+                    t.delimiter
+                };
+                let grid = parse_clipboard_grid(&raw_text, fallback_delim);
+                if grid.is_empty() {
+                    return;
+                }
+                let total_cells: usize = grid.iter().map(Vec::len).sum();
+                if total_cells > MAX_BATCH_CELLS {
+                    self.emit_notice(
+                        webview,
+                        "warning",
+                        "Paste Too Large",
+                        &format!("Cannot paste more than {} cells at once.", MAX_BATCH_CELLS),
+                    );
+                    return;
+                }
+                let max_paste_cols = grid.iter().map(Vec::len).max().unwrap_or(0);
+                if max_paste_cols == 0 {
+                    return;
+                }
+
+                let (orig_data_rows, orig_cols, orig_view_len) = {
+                    let t = table_arc.read().unwrap_or_else(|e| e.into_inner());
+                    let tv = self
+                        .filtered_indices
+                        .as_ref()
+                        .map_or_else(|| t.data_row_count(), |v| v.len());
+                    (t.data_row_count(), t.col_count, tv)
+                };
+
+                let extra_cols = if expand_grid {
+                    start_col
+                        .saturating_add(max_paste_cols)
+                        .saturating_sub(orig_cols)
+                } else {
+                    0
+                };
+                let extra_rows = if expand_grid {
+                    start_view_row
+                        .saturating_add(grid.len())
+                        .saturating_sub(orig_view_len)
+                } else {
+                    0
+                };
+                let target_cols = orig_cols.saturating_add(extra_cols);
+
+                let mut edits = Vec::with_capacity(total_cells);
+                let mut overflow_idx = 0usize;
+                let mut touched_existing_row = false;
+                for (dr, pasted_row) in grid.into_iter().enumerate() {
+                    let vr = start_view_row.saturating_add(dr);
+                    let data_idx = if vr < orig_view_len {
+                        let Some(idx) = self.map_view_to_data_row(vr) else {
+                            continue;
+                        };
+                        touched_existing_row = true;
+                        idx
+                    } else if expand_grid {
+                        let idx = orig_data_rows + overflow_idx;
+                        overflow_idx += 1;
+                        idx
+                    } else {
+                        break;
+                    };
+                    for (dc, val) in pasted_row.into_iter().enumerate() {
+                        let col = start_col.saturating_add(dc);
+                        if col >= target_cols {
+                            break;
+                        }
+                        edits.push((data_idx, col, val));
+                    }
+                }
+
+                let result = {
+                    let mut t = table_arc.write().unwrap_or_else(|e| e.into_inner());
+                    t.apply_cell_batch(edits, extra_rows, extra_cols)
+                        .map(|s| (s, t.summary()))
+                };
+                match result {
+                    Ok((stats, summary)) => {
+                        if stats.added_rows > 0 {
+                            if let Some(indices_arc) = self.filtered_indices.as_ref() {
+                                let mut next =
+                                    Vec::with_capacity(indices_arc.len() + stats.added_rows);
+                                next.extend_from_slice(indices_arc);
+                                for offset in 0..stats.added_rows {
+                                    next.push((orig_data_rows + offset) as u32);
+                                }
+                                self.filtered_indices = Some(Arc::new(next));
+                            }
+                        }
+                        if stats.changed_cells > 0 || stats.added_rows > 0 || stats.added_cols > 0 {
+                            self.emit_table_mutated(
+                                window,
+                                webview,
+                                "paste_grid",
+                                &summary,
+                                Some(start_view_row),
+                                Some(start_col),
+                            );
+                            let msg = if stats.non_numeric_formula_cells > 0 {
+                                format!(
+                                    "Pasted {} cells (warning: {} contain formula triggers; neutralized on Safe Copy/Export).",
+                                    stats.changed_cells, stats.non_numeric_formula_cells
+                                )
+                            } else {
+                                format!("Pasted {} cells.", stats.changed_cells)
+                            };
+                            self.emit(webview, "toast", &json!({ "message": msg }));
+                            if touched_existing_row && !self.last_query_params.is_identity() {
+                                self.trigger_internal_requery(proxy, webview, None);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        self.emit_notice(webview, "warning", "Paste Rejected", &err.to_string());
+                    }
+                }
+            }
+            IncomingMessage::FindMatch {
+                doc_version,
+                query_id,
+                needle,
+                column,
+                case_sensitive,
+                whole_cell,
+                from_view_row,
+                from_col,
+                backwards,
+            } => {
+                if doc_version != self.doc_version || query_id != self.last_query_id {
+                    return;
+                }
+                let from = from_view_row.map(|r| (r, from_col.unwrap_or(0)));
+                let hit = self.find_next_match(
+                    &needle,
+                    column,
+                    case_sensitive,
+                    whole_cell,
+                    from,
+                    backwards,
+                );
+                self.emit_find_match(webview, doc_version, query_id, hit);
+            }
+            IncomingMessage::ReplaceCurrent {
+                doc_version,
+                query_id,
+                view_row,
+                col,
+                needle,
+                replacement,
+                column,
+                case_sensitive,
+                whole_cell,
+            } => {
+                if doc_version != self.doc_version || query_id != self.last_query_id {
+                    return;
+                }
+                if needle.is_empty() {
+                    return;
+                }
+                let Some(table_arc) = self.ensure_editable(webview) else {
+                    return;
+                };
+                let can_check_here = column.is_none_or(|c| c == col);
+                if can_check_here {
+                    if let Some(data_idx) = self.map_view_to_data_row(view_row) {
+                        let params = self.last_query_params.clone();
+                        let updated_opt = {
+                            let t = table_arc.read().unwrap_or_else(|e| e.into_inner());
+                            t.rows
+                                .get(data_idx)
+                                .and_then(|r| r.get(col))
+                                .map(String::as_str)
+                                .and_then(|cur| {
+                                    replace_in_cell(
+                                        cur,
+                                        &needle,
+                                        &replacement,
+                                        case_sensitive,
+                                        whole_cell,
+                                    )
+                                })
+                        };
+                        if let Some(new_val) = updated_opt {
+                            let formula_risk = is_formula_injection_risk(&new_val);
+                            let formula_toast = is_non_numeric_formula_risk(&new_val);
+                            let res = {
+                                let mut t = table_arc.write().unwrap_or_else(|e| e.into_inner());
+                                let was_match = t.row_matches_filter(data_idx, &params);
+                                t.set_cell(data_idx, col, new_val.clone()).map(|ch| {
+                                    let now_match = t.row_matches_filter(data_idx, &params);
+                                    (
+                                        ch,
+                                        was_match,
+                                        now_match,
+                                        t.is_dirty(),
+                                        t.undo.can_undo(),
+                                        t.undo.can_redo(),
+                                        t.data_row_count(),
+                                        t.col_count,
+                                        t.file_size,
+                                    )
+                                })
+                            };
+                            match res {
+                                Ok((
+                                    changed,
+                                    was_match,
+                                    now_match,
+                                    dirty,
+                                    can_undo,
+                                    can_redo,
+                                    data_row_count,
+                                    col_count,
+                                    file_size,
+                                )) => {
+                                    if changed {
+                                        self.update_window_title(window);
+                                    }
+                                    let needs_requery = changed
+                                        && !params.is_identity()
+                                        && (params.sort_column == Some(col)
+                                            || was_match != now_match);
+                                    if needs_requery {
+                                        self.emit(
+                                            webview,
+                                            "edit_state",
+                                            &json!({
+                                                "doc_version": self.doc_version,
+                                                "dirty": dirty,
+                                                "can_undo": can_undo,
+                                                "can_redo": can_redo,
+                                                "data_row_count": data_row_count,
+                                                "col_count": col_count,
+                                                "file_size": file_size,
+                                            }),
+                                        );
+                                        if formula_toast {
+                                            self.emit(
+                                                webview,
+                                                "toast",
+                                                &json!({
+                                                    "message": "Note: replaced value starts with a formula trigger (neutralized on Safe Copy/Export)."
+                                                }),
+                                            );
+                                        }
+                                        self.trigger_internal_requery(
+                                            proxy,
+                                            webview,
+                                            Some(PendingFocus {
+                                                data_idx,
+                                                col: Some(col),
+                                                move_dir: None,
+                                            }),
+                                        );
+                                        return;
+                                    }
+                                    self.emit(
+                                        webview,
+                                        "cell_edited",
+                                        &json!({
+                                            "doc_version": self.doc_version,
+                                            "query_id": self.last_query_id,
+                                            "view_row": view_row,
+                                            "col": col,
+                                            "value": new_val,
+                                            "changed": changed,
+                                            "dirty": dirty,
+                                            "can_undo": can_undo,
+                                            "can_redo": can_redo,
+                                            "formula_risk": formula_risk,
+                                            "formula_toast": changed && formula_toast,
+                                            "move_dir": "none",
+                                            "data_row_count": data_row_count,
+                                            "col_count": col_count,
+                                            "file_size": file_size,
+                                        }),
+                                    );
+                                }
+                                Err(err) => {
+                                    self.emit_notice(
+                                        webview,
+                                        "warning",
+                                        "Replace Rejected",
+                                        &err.to_string(),
+                                    );
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+                let hit = self.find_next_match(
+                    &needle,
+                    column,
+                    case_sensitive,
+                    whole_cell,
+                    Some((view_row, col)),
+                    false,
+                );
+                self.emit_find_match(webview, doc_version, query_id, hit);
+            }
+            IncomingMessage::ReplaceAll {
+                doc_version,
+                query_id,
+                needle,
+                replacement,
+                column,
+                case_sensitive,
+                whole_cell,
+            } => {
+                if doc_version != self.doc_version || query_id != self.last_query_id {
+                    return;
+                }
+                if needle.is_empty() {
+                    return;
+                }
+                let Some(table_arc) = self.ensure_editable(webview) else {
+                    return;
+                };
+                let data_indices: Vec<usize> = match self.filtered_indices.as_ref() {
+                    Some(indices) => indices.iter().map(|&i| i as usize).collect(),
+                    None => {
+                        let count = table_arc
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .data_row_count();
+                        (0..count).collect()
+                    }
+                };
+                let result = {
+                    let mut t = table_arc.write().unwrap_or_else(|e| e.into_inner());
+                    t.replace_in_rows(
+                        &data_indices,
+                        column,
+                        &needle,
+                        &replacement,
+                        case_sensitive,
+                        whole_cell,
+                    )
+                    .map(|s| (s, t.summary()))
+                };
+                match result {
+                    Ok((stats, summary)) => {
+                        if stats.changed_cells > 0 {
+                            self.emit_table_mutated(
+                                window,
+                                webview,
+                                "replace_all",
+                                &summary,
+                                None,
+                                None,
+                            );
+                            let msg = if stats.non_numeric_formula_cells > 0 {
+                                format!(
+                                    "Replaced {} cells (warning: {} contain formula triggers; neutralized on Safe Copy/Export).",
+                                    stats.changed_cells, stats.non_numeric_formula_cells
+                                )
+                            } else {
+                                format!("Replaced {} cells.", stats.changed_cells)
+                            };
+                            self.emit(webview, "toast", &json!({ "message": msg }));
+                            if !self.last_query_params.is_identity() {
+                                self.trigger_internal_requery(proxy, webview, None);
+                            }
+                        } else {
+                            self.emit(
+                                webview,
+                                "toast",
+                                &json!({ "message": "No matching cells found." }),
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        self.emit_notice(
+                            webview,
+                            "warning",
+                            "Replace All Rejected",
+                            &err.to_string(),
+                        );
+                    }
                 }
             }
             IncomingMessage::ToggleFullscreen => {

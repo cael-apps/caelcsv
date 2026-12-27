@@ -131,20 +131,40 @@ pub fn build_index_html_with_css(
     {sr_announcer}
     <header id="toolbar" role="toolbar" aria-label="CaelCSV toolbar"></header>
 
+    <div id="diagnostic-banner" class="csv-banner hidden" role="alert" aria-live="assertive">
+      <span id="diagnostic-banner-text" class="csv-banner-text"></span>
+      <button class="tb-btn" id="diagnostic-banner-close" type="button" title="Dismiss notice" aria-label="Dismiss notice">✕</button>
+    </div>
+
     <div id="find-bar" class="csv-filter-bar hidden" role="search" aria-label="Filter table">
-      <label class="sr-only" for="filter-col">Filter column</label>
-      <select id="filter-col" class="tb-select" aria-label="Filter column">
-        <option value="all">All columns</option>
-      </select>
-      <label class="sr-only" for="find-input">Filter query</label>
-      <input id="find-input" type="search" placeholder="Filter rows…" autocomplete="off" spellcheck="false">
-      <label class="pop-check filter-case-label" title="Case sensitive">
-        <input id="filter-case" type="checkbox">
-        <span>Aa</span>
-      </label>
-      <span id="find-count" aria-live="polite">0 / 0</span>
-      <button id="btn-filter-clear" class="tb-btn" type="button" title="Clear filter">Clear</button>
-      <button id="btn-filter-close" class="tb-btn" type="button" title="Close filter bar (Esc)" aria-label="Close filter bar">✕</button>
+      <div class="find-row">
+        <label class="sr-only" for="filter-col">Filter column</label>
+        <select id="filter-col" class="tb-select" aria-label="Filter column">
+          <option value="all">All columns</option>
+        </select>
+        <label class="sr-only" for="find-input">Filter query</label>
+        <input id="find-input" type="search" placeholder="Filter or find rows…" autocomplete="off" spellcheck="false">
+        <label class="pop-check filter-case-label" title="Case sensitive">
+          <input id="filter-case" type="checkbox">
+          <span>Aa</span>
+        </label>
+        <span id="find-count" aria-live="polite">0 / 0</span>
+        <button id="btn-find-prev" class="tb-btn" type="button" title="Previous match (Shift+Enter)">Prev</button>
+        <button id="btn-find-next" class="tb-btn" type="button" title="Next match (Enter)">Next</button>
+        <button id="btn-replace-toggle" class="tb-btn" type="button" title="Toggle Find &amp; Replace (Ctrl+H)" aria-expanded="false" aria-controls="replace-row">Replace</button>
+        <button id="btn-filter-clear" class="tb-btn" type="button" title="Clear filter">Clear</button>
+        <button id="btn-filter-close" class="tb-btn" type="button" title="Close filter bar (Esc)" aria-label="Close filter bar">✕</button>
+      </div>
+      <div id="replace-row" class="replace-row hidden">
+        <label class="sr-only" for="replace-input">Replace text</label>
+        <input id="replace-input" type="text" placeholder="Replace with…" autocomplete="off" spellcheck="false">
+        <label class="pop-check filter-case-label" title="Match entire cell">
+          <input id="replace-whole-cell" type="checkbox">
+          <span>Whole cell</span>
+        </label>
+        <button id="btn-replace-one" class="tb-btn" type="button" title="Replace focused match" disabled>Replace</button>
+        <button id="btn-replace-all" class="tb-btn" type="button" title="Replace all matches in view" disabled>Replace All</button>
+      </div>
     </div>
 
     <div id="progress-wrap" class="progress-wrap hidden">
@@ -168,7 +188,7 @@ pub fn build_index_html_with_css(
             <h2>Recent Files</h2>
             <ul id="recent-files-list" class="recent-files-list"></ul>
           </div>
-          <p class="empty-hint">Shortcuts: <kbd>Ctrl+N</kbd> New · <kbd>Ctrl+O</kbd> Open · <kbd>Ctrl+S</kbd> Save · <kbd>Ctrl+F</kbd> Filter · <kbd>Ctrl+K</kbd> Commands · <kbd>Ctrl+,</kbd> Preferences</p>
+          <p class="empty-hint">Shortcuts: <kbd>Ctrl+N</kbd> New · <kbd>Ctrl+O</kbd> Open · <kbd>Ctrl+S</kbd> Save · <kbd>Ctrl+F</kbd> Filter · <kbd>Ctrl+H</kbd> Replace · <kbd>Ctrl+K</kbd> Commands</p>
         </div>
       </section>
 
@@ -177,6 +197,7 @@ pub fn build_index_html_with_css(
           <div id="table-viewport" class="table-viewport">
             <table id="data-table" class="csv-table" role="grid">
               <caption id="table-caption" class="sr-only">CSV Table</caption>
+              <colgroup id="table-colgroup"></colgroup>
               <thead id="table-head"></thead>
               <tbody id="table-body"></tbody>
             </table>

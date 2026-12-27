@@ -416,7 +416,7 @@ fn test_read_only_gate_enforced_for_large_truncated_and_corrupt_files() {
     let mut synthetic = CsvDocument::open(&small_path, None, true).unwrap();
     assert!(synthetic.read_only_reason().is_none());
     synthetic.file_size = MAX_EDITABLE_BYTES + 1;
-    assert!(synthetic.read_only_reason().unwrap().contains("25 MB"));
+    assert!(synthetic.read_only_reason().unwrap().contains("25 MiB"));
     assert!(EditableTable::from_document(&synthetic).is_err());
 }
 

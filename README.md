@@ -9,7 +9,7 @@ Open `.csv` and `.tsv` files directly from your file manager with responsive vir
 - **Single Portable Binary:** Pure Rust backend built on `cael-kit` (`cael-core`, `cael-shell`, `cael-ui`) using WebView2 on Windows and WebKitGTK 4.1 on Linux.
 - **100% Offline & Zero Telemetry:** Operates entirely offline with no analytics, crash reporters, or background network requests.
 - **Streaming Byte-Offset Indexer & Lazy Editing:** Opens 500,000+ row datasets smoothly in automatic read-only fast mode (`Vec<u64>` logical row offsets, background sorting/filtering with monotonic `query_id` cancellation, capped column profiling). Files `<= 25 MB` and `<= 50,000` rows (without lossy parse recovery) materialize lazily on first edit—or from scratch via **New Empty CSV** (`Ctrl+N`)—with zero overhead when viewing.
-- **Spreadsheet-Lite Editing:** Inline grid cell editing (`Enter`/`F2`/double-click; automatic multiline `<textarea>` when a cell contains newlines), editable cell inspector, insert/delete row, insert/delete/rename column, bounded delta-based Undo/Redo (`Ctrl+Z`/`Ctrl+Y`, 200 entries / 16 MiB), coherent filter/sort/profile updates, dirty indicators (`●`), unsaved-changes confirmations, and non-destructive external-change conflict banners.
+- **Spreadsheet-Lite Editing:** Inline grid cell editing (`Enter`/`F2`/double-click; automatic multiline `<textarea>` when a cell contains newlines), editable cell inspector, drag-to-resize / auto-fit columns with numeric right-alignment, multi-cell range selection & TSV/CSV copy/paste, Find & Replace (`Ctrl+H`) with column scoping, row/column insert/delete/rename, bounded delta-based Undo/Redo (`Ctrl+Z`/`Ctrl+Y`, 200 entries / 16 MiB), coherent filter/sort/profile updates, dirty indicators (`●`), unsaved-changes confirmations, and non-destructive external-change conflict banners.
 - **Hostile-Input Hardened:** Gracefully recovers from ragged rows, multiline quoted fields, doubled quotes, CRLF/BOM encodings, invalid UTF-8 sequences, formula injection payloads, and Unicode BiDi spoofing.
 - **Accessible & Themeable Chrome:** Built on the CaelApps 12-theme pack (WCAG 2.1 AA contrast), semantic `role="grid"` table with roving `tabIndex` and `aria-sort` headers, keyboard-first navigation, Command Palette (`Ctrl+K`), opt-in RAM metrics, and Windows Forced Colors support.
 
@@ -63,10 +63,15 @@ caelcsv [OPTIONS] [FILE]
 | `Ctrl+Y` / `Ctrl+Shift+Z` | Redo edit |
 | `Enter` / `F2` | Edit focused cell inline (commits & moves down on `Enter`; `Shift+Enter` for newline in multiline cells) |
 | `Tab` / `Shift+Tab` | Commit cell edit & move right / left |
-| `Delete` / `Backspace` | Clear focused cell value (undoable) |
+| `Delete` / `Backspace` | Clear focused cell or selected range (undoable) |
+| `Shift+Arrows` / `Shift+Click` / Drag | Select rectangular cell range |
+| `Ctrl+A` | Select all visible cells |
+| `Ctrl+C` / `Ctrl+V` | Copy cell/range (formula-safe TSV) / paste TSV or CSV grid (single undo step) |
+| `Alt+←` / `Alt+→` / `Alt+0` | Resize focused column header width / reset width (or drag border, double-click to auto-fit) |
 | Arrows / `Home` / `End` / `PageUp` / `PageDown` | Navigate grid cells (`Ctrl+Home` / `Ctrl+End` jump to table start / end) |
 | `Shift+F10` | Open cell context menu |
 | `Ctrl+F` | Toggle filter bar |
+| `Ctrl+H` | Open Find & Replace (column-scoped, whole-cell & case-sensitive options) |
 | `Ctrl+K` | Open Command Palette |
 | `Ctrl+,` | Open Preferences… |
 | `Ctrl+Shift+T` | Cycle Theme Mode (`System` / `Light` / `Dark`) |

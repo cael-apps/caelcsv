@@ -4,7 +4,7 @@ use crate::engine::{
     TableProfile, CANCEL_CHECK_INTERVAL, MAX_COLUMNS, MAX_EDITABLE_ROWS, MAX_FILE_BYTES,
     MAX_PROFILED_COLUMNS,
 };
-use crate::export::format_delimited_row;
+use crate::export::{format_delimited_row, is_formula_injection_risk, is_non_numeric_formula_risk};
 use cael_core::storage::{
     atomic_write_file, compute_fingerprint, normalize_save_as_path, ContentFingerprint,
 };
@@ -17,18 +17,38 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub const MAX_UNDO_ENTRIES: usize = 200;
 pub const MAX_UNDO_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_CELL_EDIT_BYTES: usize = 200 * 1024;
+pub const MAX_BATCH_CELLS: usize = 25_000;
 pub const DEFAULT_UNTITLED_ROWS: usize = 10;
 pub const DEFAULT_UNTITLED_COLS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UndoRedoKind {
     Cell,
+    BatchCells,
     InsertRow,
     DeleteRow,
     InsertColumn,
     DeleteColumn,
     RenameColumn,
     ToggleHeader,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CellDelta {
+    pub row: usize,
+    pub col: usize,
+    pub old_value: Option<String>,
+    pub old_row_len: usize,
+    pub new_value: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BatchEditStats {
+    pub changed_cells: usize,
+    pub formula_risk_cells: usize,
+    pub non_numeric_formula_cells: usize,
+    pub added_rows: usize,
+    pub added_cols: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +75,12 @@ pub enum EditCommand {
         old_value: Option<String>,
         old_row_len: usize,
         new_value: String,
+    },
+    BatchCells {
+        cells: Vec<CellDelta>,
+        added_rows: usize,
+        added_cols: usize,
+        added_headers: Vec<String>,
     },
     InsertRow {
         index: usize,
@@ -96,6 +122,20 @@ impl EditCommand {
                 new_value,
                 ..
             } => FIXED + old_value.as_ref().map_or(0, String::len) + new_value.len(),
+            EditCommand::BatchCells {
+                cells,
+                added_headers,
+                ..
+            } => {
+                FIXED
+                    + added_headers.iter().map(|s| s.len() + 24).sum::<usize>()
+                    + cells
+                        .iter()
+                        .map(|d| {
+                            40 + d.old_value.as_ref().map_or(0, String::len) + d.new_value.len()
+                        })
+                        .sum::<usize>()
+            }
             EditCommand::InsertRow { row, .. } | EditCommand::DeleteRow { row, .. } => {
                 FIXED + row.iter().map(|s| s.len() + 24).sum::<usize>()
             }
@@ -495,6 +535,174 @@ impl EditableTable {
         Ok(true)
     }
 
+    /// Applies multiple cell updates (optionally expanding trailing rows/columns) as a single
+    /// atomic compound undo entry.
+    pub fn apply_cell_batch(
+        &mut self,
+        edits: Vec<(usize, usize, String)>,
+        extra_rows: usize,
+        extra_cols: usize,
+    ) -> Result<BatchEditStats, CsvError> {
+        if edits.len() > MAX_BATCH_CELLS {
+            return Err(CsvError::Blocked(format!(
+                "Batch edit exceeds maximum of {} cells.",
+                MAX_BATCH_CELLS
+            )));
+        }
+        let target_rows = self.rows.len().saturating_add(extra_rows);
+        if target_rows > MAX_EDITABLE_ROWS {
+            return Err(CsvError::Blocked(format!(
+                "Cannot exceed {} editable rows.",
+                MAX_EDITABLE_ROWS
+            )));
+        }
+        let target_cols = self.col_count.saturating_add(extra_cols);
+        if target_cols > MAX_COLUMNS {
+            return Err(CsvError::Blocked(format!(
+                "Cannot exceed {} columns.",
+                MAX_COLUMNS
+            )));
+        }
+        for &(row, col, ref val) in &edits {
+            if row >= target_rows {
+                return Err(CsvError::Blocked("Row index out of bounds.".to_string()));
+            }
+            if col >= target_cols {
+                return Err(CsvError::Blocked("Column index out of bounds.".to_string()));
+            }
+            if val.len() > MAX_CELL_EDIT_BYTES {
+                return Err(CsvError::Blocked(format!(
+                    "Cell value exceeds maximum editable size ({} KB).",
+                    MAX_CELL_EDIT_BYTES / 1024
+                )));
+            }
+        }
+
+        let mut added_headers = Vec::with_capacity(extra_cols);
+        if extra_cols > 0 {
+            let old_cols = self.col_count;
+            self.col_count = target_cols;
+            if self.has_header {
+                if self.headers.len() < old_cols {
+                    self.headers.resize(old_cols, String::new());
+                }
+                for c in old_cols..target_cols {
+                    let h = format!("Column {}", c + 1);
+                    added_headers.push(h.clone());
+                    self.headers.push(h);
+                }
+            } else {
+                self.sync_synthetic_headers();
+            }
+        }
+        if extra_rows > 0 {
+            for _ in 0..extra_rows {
+                self.rows.push(vec![String::new(); self.col_count]);
+            }
+        }
+
+        let mut deltas = Vec::new();
+        let mut stats = BatchEditStats {
+            added_rows: extra_rows,
+            added_cols: extra_cols,
+            ..Default::default()
+        };
+
+        for (row, col, new_value) in edits {
+            let target_row = &mut self.rows[row];
+            let old_row_len = target_row.len();
+            let old_value = target_row.get(col).cloned();
+            let current_text = old_value.as_deref().unwrap_or("");
+            if current_text == new_value {
+                continue;
+            }
+            if is_formula_injection_risk(&new_value) {
+                stats.formula_risk_cells += 1;
+                if is_non_numeric_formula_risk(&new_value) {
+                    stats.non_numeric_formula_cells += 1;
+                }
+            }
+            if col >= target_row.len() {
+                target_row.resize(col + 1, String::new());
+            }
+            target_row[col] = new_value.clone();
+            deltas.push(CellDelta {
+                row,
+                col,
+                old_value,
+                old_row_len,
+                new_value,
+            });
+            stats.changed_cells += 1;
+        }
+
+        if !deltas.is_empty() || extra_rows > 0 || extra_cols > 0 {
+            self.undo.push(EditCommand::BatchCells {
+                cells: deltas,
+                added_rows: extra_rows,
+                added_cols: extra_cols,
+                added_headers,
+            });
+        }
+
+        Ok(stats)
+    }
+
+    /// Replaces matching text across the specified `data_indices` (and optional `column`)
+    /// as a single compound undo entry. Validates all replacements before mutating.
+    pub fn replace_in_rows(
+        &mut self,
+        data_indices: &[usize],
+        column: Option<usize>,
+        needle: &str,
+        replacement: &str,
+        case_sensitive: bool,
+        whole_cell: bool,
+    ) -> Result<BatchEditStats, CsvError> {
+        if needle.is_empty() {
+            return Ok(BatchEditStats::default());
+        }
+        let mut edits = Vec::new();
+        for &data_idx in data_indices {
+            let Some(row) = self.rows.get(data_idx) else {
+                continue;
+            };
+            let col_start = column.unwrap_or(0);
+            let col_end = match column {
+                Some(c) => (c + 1).min(row.len()),
+                None => row.len(),
+            };
+            for (c, cell) in row
+                .iter()
+                .enumerate()
+                .take(col_end)
+                .skip(col_start.min(col_end))
+            {
+                if let Some(updated) =
+                    replace_in_cell(cell, needle, replacement, case_sensitive, whole_cell)
+                {
+                    if updated.len() > MAX_CELL_EDIT_BYTES {
+                        return Err(CsvError::Blocked(format!(
+                            "Replacement exceeds maximum editable cell size ({} KB).",
+                            MAX_CELL_EDIT_BYTES / 1024
+                        )));
+                    }
+                    if edits.len() >= MAX_BATCH_CELLS {
+                        return Err(CsvError::Blocked(format!(
+                            "Replace All exceeds maximum of {} modified cells.",
+                            MAX_BATCH_CELLS
+                        )));
+                    }
+                    edits.push((data_idx, c, updated));
+                }
+            }
+        }
+        if edits.is_empty() {
+            return Ok(BatchEditStats::default());
+        }
+        self.apply_cell_batch(edits, 0, 0)
+    }
+
     /// Inserts an empty row at `index` (clamped to `<= rows.len()`).
     pub fn insert_row(&mut self, index: usize) -> Result<usize, CsvError> {
         if self.rows.len() >= MAX_EDITABLE_ROWS {
@@ -727,6 +935,53 @@ impl EditableTable {
                     col_shift: None,
                 }
             }
+            EditCommand::BatchCells {
+                cells,
+                added_rows,
+                added_cols,
+                ..
+            } => {
+                for delta in cells.iter().rev() {
+                    if let Some(r) = self.rows.get_mut(delta.row) {
+                        if delta.col < delta.old_row_len {
+                            if r.len() <= delta.col {
+                                r.resize(delta.col + 1, String::new());
+                            }
+                            r[delta.col] = delta.old_value.clone().unwrap_or_default();
+                        }
+                        r.truncate(delta.old_row_len);
+                    }
+                }
+                if *added_rows > 0 {
+                    let keep = self.rows.len().saturating_sub(*added_rows);
+                    self.rows.truncate(keep);
+                }
+                if *added_cols > 0 {
+                    let keep_cols = self.col_count.saturating_sub(*added_cols);
+                    self.col_count = keep_cols;
+                    if self.has_header {
+                        self.headers.truncate(keep_cols);
+                    } else {
+                        self.sync_synthetic_headers();
+                    }
+                    for r in &mut self.rows {
+                        if r.len() > keep_cols {
+                            r.truncate(keep_cols);
+                        }
+                    }
+                }
+                let focus_row = cells
+                    .first()
+                    .map(|d| d.row)
+                    .filter(|&r| r < self.rows.len());
+                let focus_col = cells.first().map(|d| d.col).filter(|&c| c < self.col_count);
+                UndoRedoOutcome {
+                    kind: UndoRedoKind::BatchCells,
+                    focus_row,
+                    focus_col,
+                    col_shift: None,
+                }
+            }
             EditCommand::InsertRow { index, .. } => {
                 if *index < self.rows.len() {
                     self.rows.remove(*index);
@@ -863,6 +1118,49 @@ impl EditableTable {
                     kind: UndoRedoKind::Cell,
                     focus_row: Some(*row),
                     focus_col: Some(*col),
+                    col_shift: None,
+                }
+            }
+            EditCommand::BatchCells {
+                cells,
+                added_rows,
+                added_cols,
+                added_headers,
+            } => {
+                if *added_cols > 0 {
+                    let old_cols = self.col_count;
+                    self.col_count += *added_cols;
+                    if self.has_header {
+                        if self.headers.len() < old_cols {
+                            self.headers.resize(old_cols, String::new());
+                        }
+                        self.headers.extend(added_headers.iter().cloned());
+                    } else {
+                        self.sync_synthetic_headers();
+                    }
+                }
+                if *added_rows > 0 {
+                    for _ in 0..*added_rows {
+                        self.rows.push(vec![String::new(); self.col_count]);
+                    }
+                }
+                for delta in cells {
+                    if let Some(r) = self.rows.get_mut(delta.row) {
+                        if delta.col >= r.len() {
+                            r.resize(delta.col + 1, String::new());
+                        }
+                        r[delta.col] = delta.new_value.clone();
+                    }
+                }
+                let focus_row = cells
+                    .first()
+                    .map(|d| d.row)
+                    .filter(|&r| r < self.rows.len());
+                let focus_col = cells.first().map(|d| d.col).filter(|&c| c < self.col_count);
+                UndoRedoOutcome {
+                    kind: UndoRedoKind::BatchCells,
+                    focus_row,
+                    focus_col,
                     col_shift: None,
                 }
             }
@@ -1209,4 +1507,245 @@ pub fn save_bytes_to_target(
     let fp = compute_fingerprint(bytes);
     let written = atomic_write_file(&resolved, expected_parent, bytes, MAX_FILE_BYTES)?;
     Ok((written, fp))
+}
+
+fn has_unquoted_byte(raw: &[u8], target: u8) -> bool {
+    let mut in_quotes = false;
+    let mut i = 0usize;
+    while i < raw.len() {
+        let b = raw[i];
+        if in_quotes {
+            if b == b'"' {
+                if i + 1 < raw.len() && raw[i + 1] == b'"' {
+                    i += 2;
+                    continue;
+                }
+                in_quotes = false;
+            }
+        } else if b == b'"' {
+            in_quotes = true;
+        } else if b == target {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Parses a clipboard TSV/CSV block into rows of fields, honoring RFC-4180 quotes, doubled `""`
+/// quotes, and embedded multiline newlines. Strips a single trailing `\r\n` or `\n` emitted by
+/// spreadsheet apps while preserving internal blank lines. Stops adding cells once
+/// `MAX_BATCH_CELLS + 1` total cells have been collected so callers can reject oversized pastes.
+pub fn parse_clipboard_grid(raw: &str, fallback_delimiter: u8) -> Vec<Vec<String>> {
+    let trimmed = raw
+        .strip_suffix("\r\n")
+        .or_else(|| raw.strip_suffix('\n'))
+        .or_else(|| raw.strip_suffix('\r'))
+        .unwrap_or(raw);
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+
+    let bytes = trimmed.as_bytes();
+    let delimiter: Option<u8> = if has_unquoted_byte(bytes, b'\t') {
+        Some(b'\t')
+    } else if fallback_delimiter != b'\t' && has_unquoted_byte(bytes, fallback_delimiter) {
+        Some(fallback_delimiter)
+    } else if has_unquoted_byte(bytes, b',') {
+        Some(b',')
+    } else {
+        None
+    };
+
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut cur_row: Vec<String> = Vec::new();
+    let mut field_buf: Vec<u8> = Vec::new();
+    let mut in_quotes = false;
+    let mut at_field_start = true;
+    let mut total_cells = 0usize;
+    let cell_cap = MAX_BATCH_CELLS + 1;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_quotes {
+            if b == b'"' {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+                    field_buf.push(b'"');
+                    i += 2;
+                    continue;
+                }
+                in_quotes = false;
+                i += 1;
+                continue;
+            }
+            field_buf.push(b);
+            i += 1;
+            continue;
+        }
+
+        if at_field_start && b == b'"' {
+            in_quotes = true;
+            at_field_start = false;
+            i += 1;
+            continue;
+        }
+
+        if delimiter == Some(b) {
+            cur_row.push(String::from_utf8_lossy(&field_buf).into_owned());
+            field_buf.clear();
+            at_field_start = true;
+            total_cells += 1;
+            if total_cells >= cell_cap {
+                rows.push(cur_row);
+                return rows;
+            }
+            i += 1;
+            continue;
+        }
+
+        if b == b'\r' || b == b'\n' {
+            cur_row.push(String::from_utf8_lossy(&field_buf).into_owned());
+            field_buf.clear();
+            total_cells += 1;
+            rows.push(std::mem::take(&mut cur_row));
+            at_field_start = true;
+            if total_cells >= cell_cap {
+                return rows;
+            }
+            if b == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+
+        at_field_start = false;
+        field_buf.push(b);
+        i += 1;
+    }
+
+    if total_cells < cell_cap {
+        cur_row.push(String::from_utf8_lossy(&field_buf).into_owned());
+        rows.push(cur_row);
+    }
+
+    rows
+}
+
+/// Tests whether `cell` matches `needle` using literal substring or whole-cell matching.
+pub fn cell_matches_find(cell: &str, needle: &str, case_sensitive: bool, whole_cell: bool) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    if whole_cell {
+        if case_sensitive {
+            return cell == needle;
+        }
+        if needle.is_ascii() && cell.is_ascii() {
+            return cell.eq_ignore_ascii_case(needle);
+        }
+        return cell.to_lowercase() == needle.to_lowercase();
+    }
+    if case_sensitive {
+        return cell.contains(needle);
+    }
+    if needle.is_ascii() && cell.is_ascii() {
+        let h = cell.as_bytes();
+        let n = needle.as_bytes();
+        return n.len() <= h.len() && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
+    }
+    cell.to_lowercase().contains(&needle.to_lowercase())
+}
+
+/// Replaces literal occurrences of `needle` with `replacement` inside `cell`, returning `None`
+/// if no match occurred. Uses exact UTF-8 char-boundary span mapping for non-ASCII case folding
+/// so case-expanding Unicode characters (e.g. `'İ'` U+0130, `'ß'`) never panic or mis-slice.
+pub fn replace_in_cell(
+    cell: &str,
+    needle: &str,
+    replacement: &str,
+    case_sensitive: bool,
+    whole_cell: bool,
+) -> Option<String> {
+    if needle.is_empty() {
+        return None;
+    }
+    if whole_cell {
+        return cell_matches_find(cell, needle, case_sensitive, true)
+            .then(|| replacement.to_string());
+    }
+    if case_sensitive {
+        return cell
+            .contains(needle)
+            .then(|| cell.replace(needle, replacement));
+    }
+    if needle.is_ascii() {
+        let h = cell.as_bytes();
+        let n = needle.as_bytes();
+        let nlen = n.len();
+        if nlen > h.len() {
+            return None;
+        }
+        let mut out: Option<String> = None;
+        let mut last_end = 0usize;
+        let mut i = 0usize;
+        while i + nlen <= h.len() {
+            if cell.is_char_boundary(i)
+                && cell.is_char_boundary(i + nlen)
+                && h[i..i + nlen].eq_ignore_ascii_case(n)
+            {
+                let buf = out.get_or_insert_with(|| String::with_capacity(cell.len()));
+                buf.push_str(&cell[last_end..i]);
+                buf.push_str(replacement);
+                i += nlen;
+                last_end = i;
+                continue;
+            }
+            i += 1;
+        }
+        return out.map(|mut buf| {
+            buf.push_str(&cell[last_end..]);
+            buf
+        });
+    }
+
+    let needle_chars: Vec<char> = needle.to_lowercase().chars().collect();
+    if needle_chars.is_empty() {
+        return None;
+    }
+    let mut lowered: Vec<char> = Vec::with_capacity(cell.len());
+    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(cell.len());
+    for (start, ch) in cell.char_indices() {
+        let end = start + ch.len_utf8();
+        for lch in ch.to_lowercase() {
+            lowered.push(lch);
+            spans.push((start, end));
+        }
+    }
+    let nlen = needle_chars.len();
+    if nlen > lowered.len() {
+        return None;
+    }
+    let mut out: Option<String> = None;
+    let mut last_end = 0usize;
+    let mut i = 0usize;
+    while i + nlen <= lowered.len() {
+        let start = spans[i].0;
+        let end = spans[i + nlen - 1].1;
+        if start >= last_end && lowered[i..i + nlen] == needle_chars[..] {
+            let buf = out.get_or_insert_with(|| String::with_capacity(cell.len()));
+            buf.push_str(&cell[last_end..start]);
+            buf.push_str(replacement);
+            last_end = end;
+            i += nlen;
+            continue;
+        }
+        i += 1;
+    }
+    out.map(|mut buf| {
+        buf.push_str(&cell[last_end..]);
+        buf
+    })
 }
