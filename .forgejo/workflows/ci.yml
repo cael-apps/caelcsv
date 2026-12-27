@@ -22,6 +22,7 @@ jobs:
         run: |
           python3 -I scripts/ci/privacy_check.py --self-test
           python3 -I scripts/ci/already_passed.py --self-test
+          python3 -I scripts/ci/check_locales.py --self-test
 
       - name: Scan repository and history for privacy leaks
         env:
@@ -56,6 +57,10 @@ jobs:
           done
           rgba_len=$(wc -c < assets/icon_64.rgba | tr -d ' ')
           test "$rgba_len" -eq 16384
+
+      - name: Validate localization catalogs
+        if: env.ALREADY_PASSED != '1'
+        run: python3 -I scripts/ci/check_locales.py --strict locales
 
       - name: Install build, GTK, WebKitGTK dependencies and PowerShell
         if: env.ALREADY_PASSED != '1'

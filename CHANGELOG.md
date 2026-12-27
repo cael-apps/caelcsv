@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Localization support powered by `cael-kit` `v0.3.2` (`cael-core::i18n` and `cael-ui` `i18n.js`), embedding gzip-compressed catalogs at build time for 5 seed locales: `en-US` (English US), `en-GB` (English UK sparse regional delta), `ar` (Arabic RTL with 6-form CLDR plurals), `uk` (Ukrainian with 4-form CLDR plurals), and `ja` (Japanese).
+- **Preferences → Language** (`Ctrl+,`) with OS locale auto-detection (`language = "system"` in `config.toml`), live language switching and RTL chrome layout updates without restarting (keeping the CSV grid and raw cell inspector LTR), **Reload Locales**, **Open Locales Folder**, and clean JSON template export (`caelcsv-en-US.json` or the active locale).
+- Drop-in user locale catalog loading from `%APPDATA%\Cael\CaelCSV\locales\` / `~/.config/cael/caelcsv/locales/` and the shared publisher folder `%APPDATA%\Cael\locales\` / `~/.config/cael/locales/`, with strict UTF-8, JSON, BiDi, HTML, and size/count sanitization.
+- Localized CLI `--help`, `--register`/`--unregister`, and unknown-option error output, localized Column Profile stats, localized notice/confirmation dialogs, and localized `Default` / `High Contrast` theme names via `CaelUI.themeDisplayName` and `CaelUI.orderThemes`.
+- `scripts/ci/check_locales.py` catalog validation (`--self-test` and `--strict locales`) wired into GitHub Actions and Forgejo CI.
 - **Tier 2 editing (column resize, multi-cell range & paste, Find & Replace):**
   - **Drag-to-resize columns & numeric polish:** `<colgroup><col>` width state (`56px`–`720px`) with pointer-capture drag handles, double-click auto-fit over sampled rows, keyboard resize (`Alt+←`/`Alt+→`/`Alt+0`), column-menu *Reset All Column Widths*, and automatic right-alignment for inferred `Integer`/`Float` columns (with manual override).
   - **Multi-cell range selection & TSV/CSV clipboard paste:** Rectangular selection via `Shift+Click`, `Shift+Arrow`, drag, or `Ctrl+A`; `Copy Range` (formula-safe/raw TSV or safe CSV); `Delete` range clear; and quote-aware RFC-4180 `Ctrl+V` grid paste (`parse_clipboard_grid`) with automatic trailing row/column expansion, single compound `EditCommand::BatchCells` undo/redo, `MAX_BATCH_CELLS = 25,000` cap, `MAX_IPC_MESSAGE_BYTES` raised to `1 MiB`, and summary formula-trigger warnings.
@@ -22,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **File watcher, dirty indicators & unsaved-changes guards:** Window-title/status-bar/toolbar `●` dirty indicators, `AppDialogSpec::unsaved_changes` prompts on Open/Recent/ExternalOpen/New/Reload/disk-backed Delimiter or Header changes/Exit, lossless in-memory header/delimiter toggles for untitled documents, pre-armed `ContentFingerprint` self-save suppression, auto-reload for clean editable files, and non-destructive external-change conflict/missing-file banners.
 - **Formula-trigger awareness & coherent query/profile updates:** Shared `is_formula_injection_risk` / `is_non_numeric_formula_risk` helpers (badge for all triggers including plain negative numbers; toast for non-numeric triggers; Safe Copy and Export Filtered CSV remain strictly neutralized). Fast in-place edits when sort/filter status is unchanged, cancellable re-query with `preserve_scroll` otherwise, spliced newly inserted rows under active filters, shifted filter/sort column indices on column insert/delete, and debounced lazy Column Profile refreshes when open.
 - **ARIA `role="grid"` accessibility & IPC hardening:** Roving `tabIndex`, arrow/`Home`/`End`/`PageUp`/`PageDown` navigation, `MAX_IPC_MESSAGE_BYTES` raised to `256 KiB` with `doc_version` guards on all mutating IPCs, and single-harness integration tests (`tests/integration/editor_integration.rs` and `tests/integration/fixtures_and_hostile.rs`).
+
+### Changed
+- Upgraded `cael-core`, `cael-shell`, and `cael-ui` dependencies to `cael-kit` `v0.3.2` (toolbar/tab bar localization, alphabetical Preferences ordering, auto-formatted plural counts, RTL popovers, `.sb-metrics` LTR isolation, and localized `Default` / `High Contrast` theme names).
+- Converted application chrome CSS to logical properties for RTL support while isolating CSV data grid cells, raw cell inspector text, file paths, and status-bar RAM metrics in LTR.
 
 ## [0.1.0] - 2026-12-25
 

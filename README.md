@@ -12,6 +12,7 @@ Open `.csv` and `.tsv` files directly from your file manager with responsive vir
 - **Spreadsheet-Lite Editing:** Inline grid cell editing (`Enter`/`F2`/double-click; automatic multiline `<textarea>` when a cell contains newlines), editable cell inspector, drag-to-resize / auto-fit columns with numeric right-alignment, multi-cell range selection & TSV/CSV copy/paste, Find & Replace (`Ctrl+H`) with column scoping, row/column insert/delete/rename, bounded delta-based Undo/Redo (`Ctrl+Z`/`Ctrl+Y`, 200 entries / 16 MiB), coherent filter/sort/profile updates, dirty indicators (`●`), unsaved-changes confirmations, and non-destructive external-change conflict banners.
 - **Hostile-Input Hardened:** Gracefully recovers from ragged rows, multiline quoted fields, doubled quotes, CRLF/BOM encodings, invalid UTF-8 sequences, formula injection payloads, and Unicode BiDi spoofing.
 - **Accessible & Themeable Chrome:** Built on the CaelApps 12-theme pack (WCAG 2.1 AA contrast), semantic `role="grid"` table with roving `tabIndex` and `aria-sort` headers, keyboard-first navigation, Command Palette (`Ctrl+K`), opt-in RAM metrics, and Windows Forced Colors support.
+- **Built-In Localization & RTL Support:** Powered by `cael-kit` `v0.3.2` with 5 embedded seed locales (`en-US`, `en-GB`, `ar` RTL, `uk`, `ja`), OS locale auto-detection, live language switching without restarting, and drop-in user translation catalogs.
 
 ## Security Model
 
@@ -44,10 +45,28 @@ caelcsv [OPTIONS] [FILE]
 - `--new-window` — Launch a new window instead of reusing an existing instance
 - `--register` / `--unregister` — Register or remove per-user `.csv` and `.tsv` file associations
 
+### Localization
+
+CaelCSV embeds 5 seed locales built on `cael-kit` `v0.3.2`:
+
+- `en-US` — English (US, default base catalog)
+- `en-GB` — English (UK, sparse regional delta)
+- `ar` — Arabic (full RTL chrome layout with LTR CSV grid and raw cell inspector, localized profiler stats, and 6-form CLDR plurals)
+- `uk` — Ukrainian (4-form CLDR plurals)
+- `ja` — Japanese
+
+Open **Preferences → Language** (`Ctrl+,`) to switch languages live without restarting (or leave **System Default** active to follow your OS locale), inspect any catalog load warnings, reload drop-in files, open your locales folder, or export a JSON template (`caelcsv-en-US.json` or the active locale).
+
+Place custom `<tag>.json` catalogs (named by canonical BCP 47 tag, e.g. `fr.json`) in either drop-in folder:
+
+- **App-specific:** `%APPDATA%\Cael\CaelCSV\locales\` (Windows) / `~/.config/cael/caelcsv/locales/` (Linux)
+- **Shared publisher (all CaelApps):** `%APPDATA%\Cael\locales\` (Windows) / `~/.config/cael/locales/` (Linux)
+
 ### Data Locations
 
 - Settings & recent files: `%APPDATA%\Cael\CaelCSV\config.toml` (Windows) / `~/.config/cael/caelcsv/config.toml` (Linux)
 - Custom themes & CSS overrides: `%APPDATA%\Cael\CaelCSV\themes\*.css` and `custom.css` (Windows) / `~/.config/cael/caelcsv/themes/*.css` and `custom.css` (Linux)
+- Drop-in locale catalogs: `%APPDATA%\Cael\CaelCSV\locales\*.json` and shared `%APPDATA%\Cael\locales\*.json` (Windows) / `~/.config/cael/caelcsv/locales/*.json` and shared `~/.config/cael/locales/*.json` (Linux)
 - WebView profile cache: `%LOCALAPPDATA%\Cael\CaelCSV\WebView2` (Windows) / `~/.local/share/cael/caelcsv/WebKit` (Linux)
 
 ## Keyboard Shortcuts
