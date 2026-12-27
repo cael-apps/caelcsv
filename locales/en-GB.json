@@ -13,8 +13,8 @@
     "caelcsv.prefs.color_theme": "Colour Theme",
     "caelcsv.prefs.behavior": "Behaviour",
     "caelcsv.palette.sub_analyzer": "Analyser",
-    "caelcsv.toast.pasted_cells_formula": "Pasted {cells} (warning: {count} contain formula triggers; neutralised on Safe Copy/Export).",
-    "caelcsv.toast.replaced_cells_formula": "Replaced {cells} (warning: {count} contain formula triggers; neutralised on Safe Copy/Export).",
+    "caelcsv.toast.pasted_cells_formula": "Pasted {cells} (warning: formula triggers detected ({count}); neutralised on Safe Copy/Export).",
+    "caelcsv.toast.replaced_cells_formula": "Replaced {cells} (warning: formula triggers detected ({count}); neutralised on Safe Copy/Export).",
     "caelcsv.toast.formula_note_edit": "Note: value starts with a formula trigger (neutralised on Safe Copy/Export).",
     "caelcsv.toast.formula_warning_edit": "Warning: cell starts with a formula trigger (neutralised on Safe Copy/Export).",
     "caelcsv.toast.formula_note_replace": "Note: replaced value starts with a formula trigger (neutralised on Safe Copy/Export)."

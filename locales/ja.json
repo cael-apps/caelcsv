@@ -335,6 +335,8 @@
     "caelcsv.toast.recent_cleared": "最近使用したファイルをクリアしました。",
     "caelcsv.toast.reloaded_from_disk": "更新されたファイルをディスクから再読み込みしました。",
     "caelcsv.toast.exported_csv": "数式安全な CSV を {name} にエクスポートしました。",
+    "caelcsv.toast.locale_exported": "ロケールテンプレートを {path} にエクスポートしました。",
+    "caelcsv.toast.locale_export_failed": "ロケールテンプレートのエクスポートに失敗しました: {error}",
     "caelcsv.toast.cell_size_limit": "セル値が編集可能な最大サイズ（200 KB）を超えています。",
     "caelcsv.toast.col_name_size_limit": "列名が編集可能な最大サイズ（200 KB）を超えています。",
     "caelcsv.toast.paste_size_limit": "クリップボードの貼り付けデータが大きすぎます（最大約 900 KB）。",

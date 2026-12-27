@@ -73,6 +73,14 @@ pub enum IncomingMessage {
     },
     OpenDefaultApps,
     OpenConfigDir,
+    SetLanguage {
+        language: String,
+    },
+    ReloadLocales,
+    OpenLocalesFolder,
+    ExportLocaleTemplate {
+        mode: String,
+    },
     RequestMemoryMetrics,
     RevealCurrentFile {
         doc_version: u64,
@@ -455,5 +463,25 @@ mod tests {
         let oversized = format!(r#"{{"action":"open_path","path":"{pad}"}}"#);
         assert!(oversized.len() > MAX_IPC_MESSAGE_BYTES);
         assert!(parse_ipc_message(&oversized).is_none());
+    }
+
+    #[test]
+    fn test_parse_i18n_ipc_messages() {
+        match parse_ipc_message(r#"{"action":"set_language","language":"ar"}"#) {
+            Some(IncomingMessage::SetLanguage { language }) => assert_eq!(language, "ar"),
+            other => panic!("expected SetLanguage, got {other:?}"),
+        }
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"reload_locales"}"#),
+            Some(IncomingMessage::ReloadLocales)
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"open_locales_folder"}"#),
+            Some(IncomingMessage::OpenLocalesFolder)
+        ));
+        match parse_ipc_message(r#"{"action":"export_locale_template","mode":"english"}"#) {
+            Some(IncomingMessage::ExportLocaleTemplate { mode }) => assert_eq!(mode, "english"),
+            other => panic!("expected ExportLocaleTemplate, got {other:?}"),
+        }
     }
 }

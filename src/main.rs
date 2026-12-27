@@ -1,11 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use cael_core::i18n::{sanitize_config_language, write_exported_locale_atomic, Localizer};
 use cael_core::metrics::sample_memory_metrics;
 use cael_core::single_instance;
 use cael_core::storage::{compute_fingerprint, fingerprint_file, ContentFingerprint};
 use cael_core::themes;
 use cael_core::updater;
-use cael_core::util::{canonical_local_regular_file, strip_bidi_controls};
+use cael_core::util::{
+    canonical_local_regular_file, has_ntfs_ads_colon, has_relative_symlink_component,
+    is_symlink_or_reparse_path, is_unc_or_device_path_str, strip_bidi_controls,
+    symlink_targets_unc,
+};
 use cael_core::watcher::{is_self_save, FileWatcher};
 use cael_core::windows_assoc;
 #[cfg(target_os = "windows")]
@@ -40,6 +45,7 @@ use caelcsv::export::{
     is_non_numeric_formula_risk,
 };
 use caelcsv::html::{build_index_html, HtmlShellParams};
+use caelcsv::i18n::{build_export_locale_json, load_runtime_i18n};
 use caelcsv::ipc::{
     is_same_app_origin, normalize_asset_path, parse_ipc_message, IncomingMessage,
     MAX_IPC_MESSAGE_BYTES,
@@ -48,7 +54,7 @@ use caelcsv::{APP_META, APP_VERSION};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -246,11 +252,65 @@ enum CliOutcome {
     Run(CliArgs),
 }
 
-fn print_help() {
+fn print_help(localizer: &Localizer) {
+    let description = localizer.t("caelcsv.app.description");
     println!(
-        "{} v{}\n{}\n\nUsage: {} [OPTIONS] [FILE]\n\nOptions:\n  -h, --help         Show this help message and exit\n  -V, --version      Show version information and exit\n      --new-window   Always launch a new window instead of reusing an existing one\n      --register     Register file associations for .csv and .tsv\n      --unregister   Remove file associations for .csv and .tsv",
-        APP_META.display_name, APP_VERSION, APP_META.description, APP_META.slug
+        "{}",
+        localizer.t_fmt(
+            "caelcsv.cli.help",
+            &[
+                ("app", APP_META.display_name),
+                ("version", APP_VERSION),
+                ("description", description),
+                ("slug", APP_META.slug),
+            ],
+        )
     );
+}
+
+fn ensure_safe_dir_with_base(base: Option<&Path>, dir: &Path) -> Result<(), String> {
+    let raw = dir.to_string_lossy();
+    if is_unc_or_device_path_str(&raw) || has_ntfs_ads_colon(dir) || symlink_targets_unc(dir) {
+        return Err("Invalid directory path".to_string());
+    }
+    if let Some(b) = base {
+        if has_relative_symlink_component(b, dir) {
+            return Err("Invalid directory path".to_string());
+        }
+    }
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if is_symlink_or_reparse_path(dir, &meta) || !meta.file_type().is_dir() {
+                return Err("Invalid directory path".to_string());
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+            if symlink_targets_unc(dir) {
+                return Err("Invalid directory path".to_string());
+            }
+            if let Some(b) = base {
+                if has_relative_symlink_component(b, dir) {
+                    return Err("Invalid directory path".to_string());
+                }
+            }
+            let meta = std::fs::symlink_metadata(dir).map_err(|err| err.to_string())?;
+            if is_symlink_or_reparse_path(dir, &meta) || !meta.file_type().is_dir() {
+                return Err("Invalid directory path".to_string());
+            }
+            Ok(())
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn ensure_safe_dir(dir: &Path) -> Result<(), String> {
+    // `APP_META.locales_dir()` is `<config_dir>/<publisher>/<app>/locales`; walk up three levels
+    // so every existing app-owned component (`Cael`/`cael`, `CaelCSV`/`caelcsv`, `locales`)
+    // is checked without rejecting legitimate OS-level symlinks above `config_dir`.
+    let base = dir.parent().and_then(Path::parent).and_then(Path::parent);
+    ensure_safe_dir_with_base(base, dir)
 }
 
 fn parse_cli() -> CliOutcome {
@@ -263,7 +323,8 @@ fn parse_cli() -> CliOutcome {
             if let Some(s) = arg.to_str() {
                 match s {
                     "-h" | "--help" => {
-                        print_help();
+                        let (loc, _) = load_runtime_i18n("system");
+                        print_help(&loc);
                         return CliOutcome::Exit(0);
                     }
                     "-V" | "--version" => {
@@ -275,19 +336,39 @@ fn parse_cli() -> CliOutcome {
                         continue;
                     }
                     "--register" => {
+                        let (loc, _) = load_runtime_i18n("system");
                         return match windows_assoc::register(&APP_META) {
-                            Ok(()) => CliOutcome::Exit(0),
+                            Ok(()) => {
+                                println!("{}", loc.t("caelcsv.cli.registered"));
+                                CliOutcome::Exit(0)
+                            }
                             Err(e) => {
-                                eprintln!("Failed to register associations: {e}");
+                                eprintln!(
+                                    "{}",
+                                    loc.t_fmt(
+                                        "caelcsv.cli.register_failed",
+                                        &[("error", e.as_str())],
+                                    )
+                                );
                                 CliOutcome::Exit(1)
                             }
                         };
                     }
                     "--unregister" => {
+                        let (loc, _) = load_runtime_i18n("system");
                         return match windows_assoc::unregister(&APP_META) {
-                            Ok(()) => CliOutcome::Exit(0),
+                            Ok(()) => {
+                                println!("{}", loc.t("caelcsv.cli.unregistered"));
+                                CliOutcome::Exit(0)
+                            }
                             Err(e) => {
-                                eprintln!("Failed to unregister associations: {e}");
+                                eprintln!(
+                                    "{}",
+                                    loc.t_fmt(
+                                        "caelcsv.cli.unregister_failed",
+                                        &[("error", e.as_str())],
+                                    )
+                                );
                                 CliOutcome::Exit(1)
                             }
                         };
@@ -354,6 +435,8 @@ fn delimiter_override_str(delim: Option<u8>) -> &'static str {
 struct AppState {
     cfg: CaelCsvConfig,
     cfg_writer: DebouncedConfigWriter<CaelCsvConfig>,
+    localizer: Localizer,
+    shared_language: Arc<Mutex<String>>,
     doc_version: u64,
     active_load_id: Arc<AtomicU64>,
     active_query_id: Arc<AtomicU64>,
@@ -432,6 +515,7 @@ impl AppState {
                 "showMemoryMetrics": self.cfg.show_memory_metrics,
                 "hasHeaderDefault": self.cfg.has_header_default,
                 "zoomPercent": self.cfg.zoom_percent,
+                "language": self.cfg.language,
                 "isRegistered": windows_assoc::is_registered(&APP_META),
                 "themes": themes,
             }),
@@ -696,11 +780,14 @@ impl AppState {
             DocumentBacking::Editable(t) => Some(t),
             DocumentBacking::Indexed(doc) => {
                 if let Some(reason) = doc.read_only_reason() {
+                    let msg = self
+                        .localizer
+                        .t_fmt("caelcsv.dialog.read_only_message", &[("reason", &reason)]);
                     self.emit_notice(
                         webview,
                         "warning",
-                        "Read-Only File",
-                        &format!("This file cannot be edited: {reason}."),
+                        self.localizer.t("caelcsv.dialog.read_only_title"),
+                        &msg,
                     );
                     return None;
                 }
@@ -712,7 +799,12 @@ impl AppState {
                         Some(arc)
                     }
                     Err(err) => {
-                        self.emit_error(webview, "Cannot Edit File", &err.to_string(), None);
+                        self.emit_error(
+                            webview,
+                            self.localizer.t("caelcsv.dialog.cannot_edit_title"),
+                            &err.to_string(),
+                            None,
+                        );
                         None
                     }
                 }
@@ -801,10 +893,13 @@ impl AppState {
             Some(path) if !save_as => (path, expected_parent, false),
             _ => {
                 let picked = rfd::FileDialog::new()
-                    .set_title("Save CSV / TSV File")
+                    .set_title(self.localizer.t("caelcsv.dialog.save_title"))
                     .set_file_name(&suggested_name)
-                    .add_filter("Delimited Tables", &["csv", "tsv", "txt"])
-                    .add_filter("All Files", &["*"])
+                    .add_filter(
+                        self.localizer.t("caelcsv.dialog.filter_delimited"),
+                        &["csv", "tsv", "txt"],
+                    )
+                    .add_filter(self.localizer.t("caelcsv.dialog.filter_all"), &["*"])
                     .save_file();
                 let Some(path) = picked else {
                     return Ok(false);
@@ -852,17 +947,22 @@ impl AppState {
                         "summary": summary,
                     }),
                 );
-                self.emit(
-                    webview,
-                    "toast",
-                    &json!({ "message": format!("Saved {}.", summary.display_name) }),
+                let saved_toast = self.localizer.t_fmt(
+                    "caelcsv.toast.saved",
+                    &[("name", summary.display_name.as_str())],
                 );
+                self.emit(webview, "toast", &json!({ "message": saved_toast }));
                 Ok(true)
             }
             Err(err) => {
                 self.last_saved_fp = prev_fp;
                 let msg = strip_bidi_controls(&err.to_string());
-                self.emit_error(webview, "Save Failed", &msg, None);
+                self.emit_error(
+                    webview,
+                    self.localizer.t("caelcsv.dialog.save_failed_title"),
+                    &msg,
+                    None,
+                );
                 Err(msg)
             }
         }
@@ -888,7 +988,7 @@ impl AppState {
         } else {
             &self.current_display_name
         };
-        let spec = AppDialogSpec::unsaved_changes(id, name, closing);
+        let spec = AppDialogSpec::unsaved_changes_i18n(&self.localizer, id, name, closing);
         self.emit(webview, "app_dialog", &json!(spec));
     }
 
@@ -905,9 +1005,12 @@ impl AppState {
             }
             DeferredAction::OpenDialog => {
                 if let Some(picked) = rfd::FileDialog::new()
-                    .set_title("Open CSV / TSV File")
-                    .add_filter("Delimited Tables", &["csv", "tsv", "txt"])
-                    .add_filter("All Files", &["*"])
+                    .set_title(self.localizer.t("caelcsv.dialog.open_title"))
+                    .add_filter(
+                        self.localizer.t("caelcsv.dialog.filter_delimited"),
+                        &["csv", "tsv", "txt"],
+                    )
+                    .add_filter(self.localizer.t("caelcsv.dialog.filter_all"), &["*"])
                     .pick_file()
                 {
                     let has_header = self.cfg.has_header_default;
@@ -1024,8 +1127,8 @@ impl AppState {
         if let Err(err) = canonical_local_regular_file(&path) {
             self.emit_error(
                 webview,
-                "Cannot Open File",
-                "For security or validity reasons, this file could not be opened.",
+                self.localizer.t("caelcsv.dialog.cannot_open_title"),
+                self.localizer.t("caelcsv.dialog.cannot_open_message"),
                 Some(&format!("{err:?}")),
             );
             return;
@@ -1143,7 +1246,7 @@ impl AppState {
             "busy",
             &json!({
                 "busy": true,
-                "label": "Filtering / sorting…"
+                "label": self.localizer.t("caelcsv.progress.filtering")
             }),
         );
         let cancel = Arc::clone(&self.active_query_id);
@@ -1440,9 +1543,9 @@ impl AppState {
                             raw.to_string()
                         };
                         let label = if safe {
-                            "Copied cell (formula-safe)."
+                            self.localizer.t("caelcsv.toast.copied_cell_safe")
                         } else {
-                            "Copied raw cell value."
+                            self.localizer.t("caelcsv.toast.copied_cell_raw")
                         };
                         self.emit(
                             webview,
@@ -1469,9 +1572,9 @@ impl AppState {
                             format_delimited_row(&row, doc.delimiter())
                         };
                         let toast = if safe {
-                            "Copied row as formula-safe CSV."
+                            self.localizer.t("caelcsv.toast.copied_row_safe")
                         } else {
-                            "Copied raw row."
+                            self.localizer.t("caelcsv.toast.copied_row_raw")
                         };
                         self.emit(
                             webview,
@@ -1499,9 +1602,9 @@ impl AppState {
                     .map(|stem| format!("{}-export.csv", strip_bidi_controls(stem)))
                     .unwrap_or_else(|| "export.csv".to_string());
                 if let Some(target) = rfd::FileDialog::new()
-                    .set_title("Export Filtered CSV (Formula-Safe)")
+                    .set_title(self.localizer.t("caelcsv.dialog.export_title"))
                     .set_file_name(&suggested)
-                    .add_filter("CSV Document", &["csv"])
+                    .add_filter(self.localizer.t("caelcsv.dialog.filter_csv"), &["csv"])
                     .save_file()
                 {
                     let indices = self.filtered_indices.clone();
@@ -1509,7 +1612,7 @@ impl AppState {
                     self.emit(
                         webview,
                         "busy",
-                        &json!({ "busy": true, "label": "Exporting CSV…" }),
+                        &json!({ "busy": true, "label": self.localizer.t("caelcsv.progress.exporting") }),
                     );
                     let _ = std::thread::Builder::new()
                         .name("caelcsv-export".to_string())
@@ -1698,8 +1801,8 @@ impl AppState {
                 {
                     self.emit_error(
                         webview,
-                        "External Link Blocked",
-                        "Refused unsafe external URL.",
+                        self.localizer.t("caelcsv.dialog.external_blocked_title"),
+                        self.localizer.t("caelcsv.dialog.external_blocked_message"),
                         None,
                     );
                     return;
@@ -1711,7 +1814,7 @@ impl AppState {
                     0,
                     PendingAction::OpenExternalUrl(trimmed.to_string()),
                 );
-                let spec = AppDialogSpec::confirm_external_link(id, trimmed);
+                let spec = AppDialogSpec::confirm_external_link_i18n(&self.localizer, id, trimmed);
                 self.emit(webview, "app_dialog", &json!(spec));
             }
             IncomingMessage::RegisterAssoc { register } => {
@@ -1724,14 +1827,19 @@ impl AppState {
                     Ok(()) => {
                         self.emit_config(webview);
                         let msg = if register {
-                            "Registered file associations for .csv and .tsv."
+                            self.localizer.t("caelcsv.toast.assoc_registered")
                         } else {
-                            "Removed file associations."
+                            self.localizer.t("caelcsv.toast.assoc_removed")
                         };
                         self.emit(webview, "toast", &json!({ "message": msg }));
                     }
                     Err(e) => {
-                        self.emit_error(webview, "File Association Error", &e, None);
+                        self.emit_error(
+                            webview,
+                            self.localizer.t("caelcsv.dialog.assoc_error_title"),
+                            &e,
+                            None,
+                        );
                     }
                 }
             }
@@ -1740,8 +1848,103 @@ impl AppState {
             }
             IncomingMessage::OpenConfigDir => {
                 let dir = APP_META.config_dir();
-                let _ = std::fs::create_dir_all(&dir);
-                let _ = windows_assoc::open_folder(&dir);
+                let base = dir.parent().and_then(Path::parent);
+                let open_res = ensure_safe_dir_with_base(base, &dir)
+                    .and_then(|()| windows_assoc::open_folder(&dir));
+                if let Err(err) = open_res {
+                    self.emit_notice(
+                        webview,
+                        "warning",
+                        self.localizer.t("common.dialog.notice_title"),
+                        &err,
+                    );
+                }
+            }
+            IncomingMessage::SetLanguage { language } => {
+                let next_lang = sanitize_config_language(&language);
+                self.cfg.language = next_lang.clone();
+                if let Ok(mut guard) = self.shared_language.lock() {
+                    *guard = next_lang.clone();
+                }
+                self.cfg_writer.schedule(move |c| {
+                    c.language = next_lang;
+                });
+                let (new_localizer, i18n_payload) = load_runtime_i18n(&self.cfg.language);
+                let lang_label = i18n_payload
+                    .available_locales
+                    .iter()
+                    .find(|s| s.code == i18n_payload.active_locale)
+                    .map(|s| s.native_name.clone())
+                    .unwrap_or_else(|| i18n_payload.active_locale.clone());
+                self.localizer = new_localizer;
+                self.emit_config(webview);
+                self.emit(webview, "i18n_updated", &json!({ "i18n": i18n_payload }));
+                let toast_msg = self.localizer.t_fmt(
+                    "common.prefs.language.changed",
+                    &[("language", lang_label.as_str())],
+                );
+                self.emit(webview, "toast", &json!({ "message": toast_msg }));
+            }
+            IncomingMessage::ReloadLocales => {
+                let (new_localizer, i18n_payload) = load_runtime_i18n(&self.cfg.language);
+                self.localizer = new_localizer;
+                self.emit(webview, "i18n_updated", &json!({ "i18n": i18n_payload }));
+                let toast_msg = self.localizer.t("common.prefs.language.reloaded");
+                self.emit(webview, "toast", &json!({ "message": toast_msg }));
+            }
+            IncomingMessage::OpenLocalesFolder => {
+                let dir = APP_META.locales_dir();
+                let open_res =
+                    ensure_safe_dir(&dir).and_then(|()| windows_assoc::open_folder(&dir));
+                if let Err(err) = open_res {
+                    self.emit_notice(
+                        webview,
+                        "warning",
+                        self.localizer.t("common.dialog.notice_title"),
+                        &err,
+                    );
+                }
+            }
+            IncomingMessage::ExportLocaleTemplate { mode } => {
+                match build_export_locale_json(&mode, &self.cfg.language) {
+                    Ok((suggested, json)) => {
+                        let dir = APP_META.locales_dir();
+                        let mut dialog = rfd::FileDialog::new()
+                            .add_filter("JSON", &["json"])
+                            .set_file_name(&suggested);
+                        if ensure_safe_dir(&dir).is_ok() {
+                            dialog = dialog.set_directory(&dir);
+                        }
+                        if let Some(target) = dialog.save_file() {
+                            match write_exported_locale_atomic(&target, &json) {
+                                Ok(()) => {
+                                    let safe_path = strip_bidi_controls(&target.to_string_lossy());
+                                    let msg = self.localizer.t_fmt(
+                                        "caelcsv.toast.locale_exported",
+                                        &[("path", safe_path.as_str())],
+                                    );
+                                    self.emit(webview, "toast", &json!({ "message": msg }));
+                                }
+                                Err(err) => {
+                                    let err_str = strip_bidi_controls(&err.to_string());
+                                    let msg = self.localizer.t_fmt(
+                                        "caelcsv.toast.locale_export_failed",
+                                        &[("error", err_str.as_str())],
+                                    );
+                                    self.emit(webview, "toast", &json!({ "message": msg }));
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        let err_str = strip_bidi_controls(&err);
+                        let msg = self.localizer.t_fmt(
+                            "caelcsv.toast.locale_export_failed",
+                            &[("error", err_str.as_str())],
+                        );
+                        self.emit(webview, "toast", &json!({ "message": msg }));
+                    }
+                }
             }
             IncomingMessage::RequestMemoryMetrics => {
                 if self.cfg.show_memory_metrics {
@@ -1759,8 +1962,8 @@ impl AppState {
                             Err(err) => {
                                 self.emit_error(
                                     webview,
-                                    "Cannot Reveal File",
-                                    "The file could not be revealed because it is missing or blocked.",
+                                    self.localizer.t("caelcsv.dialog.cannot_reveal_title"),
+                                    self.localizer.t("caelcsv.dialog.cannot_reveal_message"),
                                     Some(&format!("{err:?}")),
                                 );
                             }
@@ -1775,7 +1978,7 @@ impl AppState {
                 self.emit(
                     webview,
                     "toast",
-                    &json!({ "message": "Cleared recent files." }),
+                    &json!({ "message": self.localizer.t("caelcsv.toast.recent_cleared") }),
                 );
             }
             IncomingMessage::CloseWindow => {
@@ -1792,7 +1995,12 @@ impl AppState {
                         PendingAction::OpenExternalUrl(url) => {
                             if choice == "open" {
                                 if let Err(e) = windows_assoc::open_external_url(&url) {
-                                    self.emit_error(webview, "External Link Blocked", &e, None);
+                                    self.emit_error(
+                                        webview,
+                                        self.localizer.t("caelcsv.dialog.external_blocked_title"),
+                                        &e,
+                                        None,
+                                    );
                                 }
                             }
                         }
@@ -1877,7 +2085,7 @@ impl AppState {
                                     webview,
                                     "toast",
                                     &json!({
-                                        "message": "Note: value starts with a formula trigger (neutralized on Safe Copy/Export)."
+                                        "message": self.localizer.t("caelcsv.toast.formula_note_edit")
                                     }),
                                 );
                             }
@@ -1928,7 +2136,12 @@ impl AppState {
                         }
                     }
                     Err(err) => {
-                        self.emit_notice(webview, "warning", "Edit Rejected", &err.to_string());
+                        self.emit_notice(
+                            webview,
+                            "warning",
+                            self.localizer.t("caelcsv.dialog.edit_rejected_title"),
+                            &err.to_string(),
+                        );
                     }
                 }
             }
@@ -2013,7 +2226,12 @@ impl AppState {
                         );
                     }
                     Err(err) => {
-                        self.emit_notice(webview, "warning", "Cannot Insert Row", &err.to_string());
+                        self.emit_notice(
+                            webview,
+                            "warning",
+                            self.localizer.t("caelcsv.dialog.cannot_insert_row_title"),
+                            &err.to_string(),
+                        );
                     }
                 }
             }
@@ -2072,7 +2290,12 @@ impl AppState {
                         );
                     }
                     Err(err) => {
-                        self.emit_notice(webview, "warning", "Cannot Delete Row", &err.to_string());
+                        self.emit_notice(
+                            webview,
+                            "warning",
+                            self.localizer.t("caelcsv.dialog.cannot_delete_row_title"),
+                            &err.to_string(),
+                        );
                     }
                 }
             }
@@ -2114,7 +2337,7 @@ impl AppState {
                         self.emit_notice(
                             webview,
                             "warning",
-                            "Cannot Insert Column",
+                            self.localizer.t("caelcsv.dialog.cannot_insert_col_title"),
                             &err.to_string(),
                         );
                     }
@@ -2154,7 +2377,7 @@ impl AppState {
                         self.emit_notice(
                             webview,
                             "warning",
-                            "Cannot Delete Column",
+                            self.localizer.t("caelcsv.dialog.cannot_delete_col_title"),
                             &err.to_string(),
                         );
                     }
@@ -2192,7 +2415,7 @@ impl AppState {
                         self.emit_notice(
                             webview,
                             "warning",
-                            "Cannot Rename Column",
+                            self.localizer.t("caelcsv.dialog.cannot_rename_col_title"),
                             &err.to_string(),
                         );
                     }
@@ -2355,11 +2578,15 @@ impl AppState {
                 let row_span = r_max - r_min + 1;
                 let col_span = c_max - c_min + 1;
                 if row_span.saturating_mul(col_span) > MAX_BATCH_CELLS {
+                    let msg = self.localizer.t_fmt(
+                        "caelcsv.dialog.copy_limit_message",
+                        &[("max", &MAX_BATCH_CELLS.to_string())],
+                    );
                     self.emit_notice(
                         webview,
                         "warning",
-                        "Selection Too Large",
-                        &format!("Cannot copy more than {} cells at once.", MAX_BATCH_CELLS),
+                        self.localizer.t("caelcsv.dialog.selection_too_large_title"),
+                        &msg,
                     );
                     return;
                 }
@@ -2383,17 +2610,25 @@ impl AppState {
                 }
                 let text = lines.join("\n");
                 let mode_label = match (as_csv, safe) {
-                    (true, true) => "formula-safe CSV",
-                    (true, false) => "raw CSV",
-                    (false, true) => "formula-safe TSV",
-                    (false, false) => "raw TSV",
+                    (true, true) => self.localizer.t("caelcsv.toast.mode_csv_safe"),
+                    (true, false) => self.localizer.t("caelcsv.toast.mode_csv_raw"),
+                    (false, true) => self.localizer.t("caelcsv.toast.mode_tsv_safe"),
+                    (false, false) => self.localizer.t("caelcsv.toast.mode_tsv_raw"),
                 };
+                let toast_msg = self.localizer.t_fmt(
+                    "caelcsv.toast.copied_range",
+                    &[
+                        ("rows", &row_span.to_string()),
+                        ("cols", &col_span.to_string()),
+                        ("mode", mode_label),
+                    ],
+                );
                 self.emit(
                     webview,
                     "clipboard_write",
                     &json!({
                         "text": text,
-                        "toast": format!("Copied {row_span}×{col_span} range ({mode_label})."),
+                        "toast": toast_msg,
                     }),
                 );
             }
@@ -2428,11 +2663,15 @@ impl AppState {
                 let c_max = c0.max(c1).min(col_count - 1);
                 let cell_count = (r_max - r_min + 1).saturating_mul(c_max - c_min + 1);
                 if cell_count > MAX_BATCH_CELLS {
+                    let msg = self.localizer.t_fmt(
+                        "caelcsv.dialog.clear_limit_message",
+                        &[("max", &MAX_BATCH_CELLS.to_string())],
+                    );
                     self.emit_notice(
                         webview,
                         "warning",
-                        "Selection Too Large",
-                        &format!("Cannot clear more than {} cells at once.", MAX_BATCH_CELLS),
+                        self.localizer.t("caelcsv.dialog.selection_too_large_title"),
+                        &msg,
                     );
                     return;
                 }
@@ -2459,11 +2698,16 @@ impl AppState {
                                 Some(r_min),
                                 Some(c_min),
                             );
-                            self.emit(
-                                webview,
-                                "toast",
-                                &json!({ "message": format!("Cleared {} cells.", stats.changed_cells) }),
+                            let cells_str = self.localizer.t_plural(
+                                "caelcsv.count.cells",
+                                stats.changed_cells as u64,
+                                &[],
                             );
+                            let msg = self.localizer.t_fmt(
+                                "caelcsv.toast.cleared_cells",
+                                &[("cells", cells_str.as_str())],
+                            );
+                            self.emit(webview, "toast", &json!({ "message": msg }));
                             if !self.last_query_params.is_identity() {
                                 self.trigger_internal_requery(proxy, webview, None);
                             }
@@ -2473,7 +2717,7 @@ impl AppState {
                         self.emit_notice(
                             webview,
                             "warning",
-                            "Cannot Clear Range",
+                            self.localizer.t("caelcsv.dialog.cannot_clear_range_title"),
                             &err.to_string(),
                         );
                     }
@@ -2503,11 +2747,15 @@ impl AppState {
                 }
                 let total_cells: usize = grid.iter().map(Vec::len).sum();
                 if total_cells > MAX_BATCH_CELLS {
+                    let msg = self.localizer.t_fmt(
+                        "caelcsv.dialog.paste_limit_message",
+                        &[("max", &MAX_BATCH_CELLS.to_string())],
+                    );
                     self.emit_notice(
                         webview,
                         "warning",
-                        "Paste Too Large",
-                        &format!("Cannot paste more than {} cells at once.", MAX_BATCH_CELLS),
+                        self.localizer.t("caelcsv.dialog.paste_too_large_title"),
+                        &msg,
                     );
                     return;
                 }
@@ -2595,13 +2843,22 @@ impl AppState {
                                 Some(start_view_row),
                                 Some(start_col),
                             );
+                            let cells_str = self.localizer.t_plural(
+                                "caelcsv.count.cells",
+                                stats.changed_cells as u64,
+                                &[],
+                            );
                             let msg = if stats.non_numeric_formula_cells > 0 {
-                                format!(
-                                    "Pasted {} cells (warning: {} contain formula triggers; neutralized on Safe Copy/Export).",
-                                    stats.changed_cells, stats.non_numeric_formula_cells
+                                let count_str = stats.non_numeric_formula_cells.to_string();
+                                self.localizer.t_fmt(
+                                    "caelcsv.toast.pasted_cells_formula",
+                                    &[("cells", cells_str.as_str()), ("count", count_str.as_str())],
                                 )
                             } else {
-                                format!("Pasted {} cells.", stats.changed_cells)
+                                self.localizer.t_fmt(
+                                    "caelcsv.toast.pasted_cells",
+                                    &[("cells", cells_str.as_str())],
+                                )
                             };
                             self.emit(webview, "toast", &json!({ "message": msg }));
                             if touched_existing_row && !self.last_query_params.is_identity() {
@@ -2610,7 +2867,12 @@ impl AppState {
                         }
                     }
                     Err(err) => {
-                        self.emit_notice(webview, "warning", "Paste Rejected", &err.to_string());
+                        self.emit_notice(
+                            webview,
+                            "warning",
+                            self.localizer.t("caelcsv.dialog.paste_rejected_title"),
+                            &err.to_string(),
+                        );
                     }
                 }
             }
@@ -2738,7 +3000,7 @@ impl AppState {
                                                 webview,
                                                 "toast",
                                                 &json!({
-                                                    "message": "Note: replaced value starts with a formula trigger (neutralized on Safe Copy/Export)."
+                                                    "message": self.localizer.t("caelcsv.toast.formula_note_replace")
                                                 }),
                                             );
                                         }
@@ -2779,7 +3041,7 @@ impl AppState {
                                     self.emit_notice(
                                         webview,
                                         "warning",
-                                        "Replace Rejected",
+                                        self.localizer.t("caelcsv.dialog.replace_rejected_title"),
                                         &err.to_string(),
                                     );
                                     return;
@@ -2849,13 +3111,22 @@ impl AppState {
                                 None,
                                 None,
                             );
+                            let cells_str = self.localizer.t_plural(
+                                "caelcsv.count.cells",
+                                stats.changed_cells as u64,
+                                &[],
+                            );
                             let msg = if stats.non_numeric_formula_cells > 0 {
-                                format!(
-                                    "Replaced {} cells (warning: {} contain formula triggers; neutralized on Safe Copy/Export).",
-                                    stats.changed_cells, stats.non_numeric_formula_cells
+                                let count_str = stats.non_numeric_formula_cells.to_string();
+                                self.localizer.t_fmt(
+                                    "caelcsv.toast.replaced_cells_formula",
+                                    &[("cells", cells_str.as_str()), ("count", count_str.as_str())],
                                 )
                             } else {
-                                format!("Replaced {} cells.", stats.changed_cells)
+                                self.localizer.t_fmt(
+                                    "caelcsv.toast.replaced_cells",
+                                    &[("cells", cells_str.as_str())],
+                                )
                             };
                             self.emit(webview, "toast", &json!({ "message": msg }));
                             if !self.last_query_params.is_identity() {
@@ -2865,7 +3136,9 @@ impl AppState {
                             self.emit(
                                 webview,
                                 "toast",
-                                &json!({ "message": "No matching cells found." }),
+                                &json!({
+                                    "message": self.localizer.t("caelcsv.toast.no_matching_cells")
+                                }),
                             );
                         }
                     }
@@ -2873,7 +3146,8 @@ impl AppState {
                         self.emit_notice(
                             webview,
                             "warning",
-                            "Replace All Rejected",
+                            self.localizer
+                                .t("caelcsv.dialog.replace_all_rejected_title"),
                             &err.to_string(),
                         );
                     }
@@ -2909,6 +3183,7 @@ fn serve_protocol_asset(
         "/" | "/index.html" => {
             let system_dark = windows_assoc::is_system_dark_mode();
             let themes = themes::list_themes(&APP_META);
+            let (localizer, i18n_payload) = load_runtime_i18n(&cfg.language);
             let html = build_index_html(&HtmlShellParams {
                 cfg,
                 system_dark,
@@ -2916,6 +3191,8 @@ fn serve_protocol_asset(
                 themes: &themes,
                 is_registered: windows_assoc::is_registered(&APP_META),
                 initial_error,
+                localizer: &localizer,
+                i18n: &i18n_payload,
             });
             Response::builder()
                 .status(StatusCode::OK)
@@ -3047,6 +3324,9 @@ fn main() {
     let (mut web_context, mut ephemeral_guard) = prepare_web_context(&APP_META, &launch_opts);
     let app_origin = custom_protocol_origin(APP_META.slug);
     let initial_cfg = cfg.clone();
+    let (localizer, _initial_i18n_payload) = load_runtime_i18n(&cfg.language);
+    let shared_language = Arc::new(Mutex::new(cfg.language.clone()));
+    let proto_language = Arc::clone(&shared_language);
 
     let ipc_proxy = proxy.clone();
     let ipc_origin = app_origin.clone();
@@ -3059,7 +3339,13 @@ fn main() {
         .with_devtools(launch_opts.devtools)
         .with_incognito(launch_opts.ephemeral)
         .with_custom_protocol(APP_META.slug.to_string(), move |_id, request| {
-            serve_protocol_asset(request.uri().path(), &initial_cfg, None)
+            let current_lang = proto_language
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| initial_cfg.language.clone());
+            let mut cfg_snapshot = initial_cfg.clone();
+            cfg_snapshot.language = current_lang;
+            serve_protocol_asset(request.uri().path(), &cfg_snapshot, None)
         })
         .with_ipc_handler(move |req| {
             let uri_str = req.uri().to_string();
@@ -3094,6 +3380,8 @@ fn main() {
     let mut state = AppState {
         cfg,
         cfg_writer: DebouncedConfigWriter::new(cfg_path),
+        localizer,
+        shared_language,
         doc_version: 0,
         active_load_id: Arc::new(AtomicU64::new(0)),
         active_query_id: Arc::new(AtomicU64::new(0)),
@@ -3208,7 +3496,7 @@ fn main() {
                                 state.emit(wv, "busy", &json!({ "busy": false }));
                                 state.emit_error(
                                     wv,
-                                    "Failed to Open File",
+                                    state.localizer.t("caelcsv.dialog.failed_open_title"),
                                     &err.to_string(),
                                     None,
                                 );
@@ -3286,7 +3574,12 @@ fn main() {
                             Err(err) => {
                                 state.pending_focus_target = None;
                                 state.emit(wv, "busy", &json!({ "busy": false }));
-                                state.emit_error(wv, "Query Error", &err.to_string(), None);
+                                state.emit_error(
+                                    wv,
+                                    state.localizer.t("caelcsv.dialog.query_error_title"),
+                                    &err.to_string(),
+                                    None,
+                                );
                             }
                         }
                     }
@@ -3411,7 +3704,9 @@ fn main() {
                                     state.emit(
                                         wv,
                                         "toast",
-                                        &json!({ "message": "Reloaded updated file from disk." }),
+                                        &json!({
+                                            "message": state.localizer.t("caelcsv.toast.reloaded_from_disk")
+                                        }),
                                     );
                                 } else {
                                     state.external_conflict = true;
@@ -3453,7 +3748,12 @@ fn main() {
                             }
                             Err(CsvError::Cancelled) => {}
                             Err(err) => {
-                                state.emit_error(wv, "Profile Error", &err.to_string(), None);
+                                state.emit_error(
+                                    wv,
+                                    state.localizer.t("caelcsv.dialog.profile_error_title"),
+                                    &err.to_string(),
+                                    None,
+                                );
                             }
                         }
                     }
@@ -3475,14 +3775,19 @@ fn main() {
                                     .and_then(|s| s.to_str())
                                     .map(strip_bidi_controls)
                                     .unwrap_or_else(|| "export.csv".to_string());
-                                state.emit(
-                                    wv,
-                                    "toast",
-                                    &json!({ "message": format!("Exported formula-safe CSV to {name}.") }),
+                                let msg = state.localizer.t_fmt(
+                                    "caelcsv.toast.exported_csv",
+                                    &[("name", name.as_str())],
                                 );
+                                state.emit(wv, "toast", &json!({ "message": msg }));
                             }
                             Err(msg) => {
-                                state.emit_notice(wv, "error", "Export Failed", &msg);
+                                state.emit_notice(
+                                    wv,
+                                    "error",
+                                    state.localizer.t("caelcsv.dialog.export_failed_title"),
+                                    &msg,
+                                );
                             }
                         }
                     }
@@ -3505,4 +3810,107 @@ fn main() {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn try_create_dir_symlink(target: &Path, link: &Path) -> bool {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+
+    #[cfg(windows)]
+    fn try_create_dir_symlink(target: &Path, link: &Path) -> bool {
+        match std::os::windows::fs::symlink_dir(target, link) {
+            Ok(()) => true,
+            Err(err) if err.raw_os_error() == Some(1314) => {
+                eprintln!("Skipping symlink test on Windows without symlink privilege: {err}");
+                false
+            }
+            Err(err) => {
+                eprintln!("Skipping symlink test on Windows: {err}");
+                false
+            }
+        }
+    }
+
+    #[test]
+    fn ensure_safe_dir_rejects_unc_and_device_paths() {
+        for bad in [
+            r"\\server\share\Cael\CaelCSV\locales",
+            r"\\?\UNC\server\share\Cael\CaelCSV\locales",
+            r"//server/share/Cael/CaelCSV/locales",
+            r"\\.\pipe\caelcsv",
+        ] {
+            let p = Path::new(bad);
+            assert!(
+                ensure_safe_dir(p).is_err(),
+                "expected UNC/device rejection for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn ensure_safe_dir_rejects_ntfs_ads_colon() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ads = tmp
+            .path()
+            .join("Cael")
+            .join("CaelCSV")
+            .join("locales:stream");
+        assert!(ensure_safe_dir(&ads).is_err());
+        assert!(ensure_safe_dir(Path::new(r"C:\safe\Cael\CaelCSV\locales:ads")).is_err());
+    }
+
+    #[test]
+    fn ensure_safe_dir_creates_and_accepts_regular_dir() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let target = tmp.path().join("Cael").join("CaelCSV").join("locales");
+        assert!(ensure_safe_dir_with_base(Some(tmp.path()), &target).is_ok());
+        assert!(target.is_dir());
+        assert!(ensure_safe_dir_with_base(Some(tmp.path()), &target).is_ok());
+    }
+
+    #[test]
+    fn ensure_safe_dir_rejects_regular_file() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let app_dir = tmp.path().join("Cael").join("CaelCSV");
+        std::fs::create_dir_all(&app_dir).expect("create app dir");
+        let file_path = app_dir.join("locales");
+        std::fs::write(&file_path, b"not a directory").expect("write file");
+        assert!(ensure_safe_dir_with_base(Some(tmp.path()), &file_path).is_err());
+    }
+
+    #[test]
+    fn ensure_safe_dir_rejects_symlink_in_app_owned_tail() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let real_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&real_dir).expect("create real dir");
+        let pub_link = tmp.path().join("Cael");
+        if !try_create_dir_symlink(&real_dir, &pub_link) {
+            return;
+        }
+        let target = pub_link.join("CaelCSV").join("locales");
+        assert!(ensure_safe_dir_with_base(Some(tmp.path()), &target).is_err());
+        assert!(
+            !real_dir.join("CaelCSV").exists(),
+            "create_dir_all must not follow a symlinked publisher dir"
+        );
+    }
+
+    #[test]
+    fn ensure_safe_dir_rejects_symlink_leaf() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let real_dir = tmp.path().join("real_locales");
+        std::fs::create_dir_all(&real_dir).expect("create real dir");
+        let app_dir = tmp.path().join("Cael").join("CaelCSV");
+        std::fs::create_dir_all(&app_dir).expect("create app dir");
+        let leaf_link = app_dir.join("locales");
+        if !try_create_dir_symlink(&real_dir, &leaf_link) {
+            return;
+        }
+        assert!(ensure_safe_dir_with_base(Some(tmp.path()), &leaf_link).is_err());
+    }
 }

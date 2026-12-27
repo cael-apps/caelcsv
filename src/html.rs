@@ -1,12 +1,13 @@
 use crate::config::CaelCsvConfig;
 use crate::APP_META;
+use cael_core::i18n::{strip_unsafe_bidi_controls, I18nBootPayload, Localizer};
 use cael_core::themes::{load_custom_css, neutralize_style_close, resolve_theme_css, ThemeInfo};
-use cael_core::util::strip_bidi_controls;
+use cael_core::util::{escape_html_text, strip_bidi_controls};
 use cael_shell::appearance::effective_theme_str;
 use cael_shell::csp::{build_csp, generate_nonce, safe_json_for_script_tag, CspOptions};
 use cael_shell::webview::custom_protocol_origin;
 use cael_ui::{
-    render_html_root_attrs, render_shared_overlays_html, render_skip_link_html,
+    render_html_root_attrs_with_locale, render_shared_overlays_html_i18n, render_skip_link_html,
     render_sr_announcer_html,
 };
 use serde_json::Value;
@@ -18,6 +19,8 @@ pub struct HtmlShellParams<'a> {
     pub themes: &'a [ThemeInfo],
     pub is_registered: bool,
     pub initial_error: Option<&'a str>,
+    pub localizer: &'a Localizer,
+    pub i18n: &'a I18nBootPayload,
 }
 
 /// Builds the main application HTML document with a fresh 128-bit cryptographic CSP nonce,
@@ -35,7 +38,9 @@ pub fn build_index_html(params: &HtmlShellParams<'_>) -> String {
     });
 
     let eff_theme = effective_theme_str(params.cfg.theme_mode, params.system_dark);
-    let root_attrs = render_html_root_attrs(
+    let root_attrs = render_html_root_attrs_with_locale(
+        params.localizer.active_locale(),
+        params.localizer.dir().as_str(),
         eff_theme,
         params.cfg.theme_mode_str(),
         params.cfg.boost_contrast,
@@ -60,7 +65,7 @@ pub fn build_index_html(params: &HtmlShellParams<'_>) -> String {
     let boot_json = serde_json::json!({
         "appName": APP_META.display_name,
         "version": params.version,
-        "description": APP_META.description,
+        "description": params.localizer.t("caelcsv.app.description"),
         "repoUrl": APP_META.repo_url(),
         "licenseUrl": "https://opensource.org/license/mit",
         "iconUrl": "/icon-128.png",
@@ -77,11 +82,13 @@ pub fn build_index_html(params: &HtmlShellParams<'_>) -> String {
             "showMemoryMetrics": params.cfg.show_memory_metrics,
             "hasHeaderDefault": params.cfg.has_header_default,
             "zoomPercent": params.cfg.zoom_percent,
+            "language": params.cfg.language,
         },
         "recentFiles": safe_recent,
         "isRegistered": params.is_registered,
         "isWindows": cfg!(target_os = "windows"),
         "initialError": params.initial_error.map(strip_bidi_controls),
+        "i18n": params.i18n,
     });
 
     build_index_html_with_css(
@@ -91,6 +98,7 @@ pub fn build_index_html(params: &HtmlShellParams<'_>) -> String {
         &theme_css,
         &custom_css,
         &boot_json,
+        params.localizer,
     )
 }
 
@@ -102,13 +110,77 @@ pub fn build_index_html_with_css(
     theme_css: &str,
     custom_css: &str,
     boot_payload: &Value,
+    localizer: &Localizer,
 ) -> String {
     let safe_theme_css = neutralize_style_close(theme_css);
     let safe_custom_css = neutralize_style_close(custom_css);
     let safe_boot = safe_json_for_script_tag(boot_payload);
-    let skip_link = render_skip_link_html("#table-region", "Skip to table");
+
+    let skip_label = strip_unsafe_bidi_controls(localizer.t("caelcsv.a11y.skip_to_table"));
+    let skip_link = render_skip_link_html("#table-region", &skip_label);
     let sr_announcer = render_sr_announcer_html();
-    let overlays = render_shared_overlays_html();
+    let ctx_menu_label = strip_unsafe_bidi_controls(localizer.t("common.a11y.context_menu"));
+    let palette_label = strip_unsafe_bidi_controls(localizer.t("common.a11y.command_palette"));
+    let overlays = render_shared_overlays_html_i18n(&ctx_menu_label, &palette_label);
+
+    let t = |key: &str| escape_html_text(&strip_unsafe_bidi_controls(localizer.t(key)));
+
+    let toolbar_aria = t("caelcsv.a11y.toolbar");
+    let dismiss_notice = t("caelcsv.a11y.dismiss_notice");
+    let filter_table_aria = t("caelcsv.a11y.filter_table");
+    let filter_col_label = t("caelcsv.a11y.filter_column");
+    let all_columns = t("caelcsv.filter.all_columns");
+    let filter_query_label = t("caelcsv.a11y.filter_query");
+    let filter_placeholder = t("caelcsv.filter.placeholder");
+    let case_sensitive_title = t("caelcsv.filter.case_sensitive_title");
+    let filter_prev = t("caelcsv.filter.prev");
+    let filter_prev_title = t("caelcsv.filter.prev_title");
+    let filter_next = t("caelcsv.filter.next");
+    let filter_next_title = t("caelcsv.filter.next_title");
+    let filter_replace = t("caelcsv.filter.replace");
+    let replace_toggle_title = t("caelcsv.filter.replace_toggle_title");
+    let filter_clear = t("caelcsv.filter.clear");
+    let filter_clear_title = t("caelcsv.filter.clear_title");
+    let filter_close_title = t("caelcsv.filter.close_title");
+    let close_filter_bar_aria = t("caelcsv.a11y.close_filter_bar");
+    let replace_text_label = t("caelcsv.a11y.replace_text");
+    let replace_placeholder = t("caelcsv.filter.replace_placeholder");
+    let whole_cell_title = t("caelcsv.filter.whole_cell_title");
+    let whole_cell = t("caelcsv.filter.whole_cell");
+    let replace_one_title = t("caelcsv.filter.replace_one_title");
+    let replace_all = t("caelcsv.filter.replace_all");
+    let replace_all_title = t("caelcsv.filter.replace_all_title");
+    let processing_table_aria = t("caelcsv.a11y.processing_table");
+    let progress_loading = t("caelcsv.progress.loading");
+    let welcome_aria = t("caelcsv.a11y.welcome");
+    let empty_subtitle = t("caelcsv.empty.subtitle");
+    let empty_open_file = t("caelcsv.empty.open_file");
+    let empty_new_csv = t("caelcsv.empty.new_csv");
+    let empty_recent_files = t("caelcsv.empty.recent_files");
+    let empty_shortcuts_label = t("caelcsv.empty.shortcuts_label");
+    let empty_shortcut_new = t("caelcsv.empty.shortcut_new");
+    let empty_shortcut_open = t("caelcsv.empty.shortcut_open");
+    let empty_shortcut_save = t("caelcsv.empty.shortcut_save");
+    let empty_shortcut_filter = t("caelcsv.empty.shortcut_filter");
+    let empty_shortcut_replace = t("caelcsv.empty.shortcut_replace");
+    let empty_shortcut_commands = t("caelcsv.empty.shortcut_commands");
+    let table_viewer_aria = t("caelcsv.a11y.table_viewer");
+    let table_caption_default = t("caelcsv.a11y.table_caption_default");
+    let column_profile_aria = t("caelcsv.a11y.column_profile");
+    let profile_title = t("caelcsv.profile.title");
+    let profile_close_title = t("caelcsv.profile.close_title");
+    let close_column_profile_aria = t("caelcsv.a11y.close_column_profile");
+    let inspector_aria = t("caelcsv.a11y.selected_cell_inspector");
+    let inspector_no_cell = t("caelcsv.inspector.no_cell");
+    let copy_cell_safe = t("caelcsv.inspector.copy_cell_safe");
+    let copy_cell_safe_title = t("caelcsv.inspector.copy_cell_safe_title");
+    let copy_cell_raw = t("caelcsv.inspector.copy_cell_raw");
+    let copy_cell_raw_title = t("caelcsv.inspector.copy_cell_raw_title");
+    let copy_row_safe = t("caelcsv.inspector.copy_row_safe");
+    let copy_row_safe_title = t("caelcsv.inspector.copy_row_safe_title");
+    let inspector_full_text_aria = t("caelcsv.a11y.selected_cell_full_text");
+    let inspector_placeholder = t("caelcsv.inspector.placeholder");
+    let status_bar_aria = t("caelcsv.a11y.status_bar");
 
     format!(
         r#"<!DOCTYPE html>
@@ -129,74 +201,74 @@ pub fn build_index_html_with_css(
   <div id="app-root">
     {skip_link}
     {sr_announcer}
-    <header id="toolbar" role="toolbar" aria-label="CaelCSV toolbar"></header>
+    <header id="toolbar" role="toolbar" aria-label="{toolbar_aria}" data-i18n-aria-label="caelcsv.a11y.toolbar"></header>
 
     <div id="diagnostic-banner" class="csv-banner hidden" role="alert" aria-live="assertive">
       <span id="diagnostic-banner-text" class="csv-banner-text"></span>
-      <button class="tb-btn" id="diagnostic-banner-close" type="button" title="Dismiss notice" aria-label="Dismiss notice">✕</button>
+      <button class="tb-btn" id="diagnostic-banner-close" type="button" title="{dismiss_notice}" data-i18n-title="caelcsv.a11y.dismiss_notice" aria-label="{dismiss_notice}" data-i18n-aria-label="caelcsv.a11y.dismiss_notice">✕</button>
     </div>
 
-    <div id="find-bar" class="csv-filter-bar hidden" role="search" aria-label="Filter table">
+    <div id="find-bar" class="csv-filter-bar hidden" role="search" aria-label="{filter_table_aria}" data-i18n-aria-label="caelcsv.a11y.filter_table">
       <div class="find-row">
-        <label class="sr-only" for="filter-col">Filter column</label>
-        <select id="filter-col" class="tb-select" aria-label="Filter column">
-          <option value="all">All columns</option>
+        <label class="sr-only" for="filter-col" data-i18n="caelcsv.a11y.filter_column">{filter_col_label}</label>
+        <select id="filter-col" class="tb-select" aria-label="{filter_col_label}" data-i18n-aria-label="caelcsv.a11y.filter_column">
+          <option value="all" data-i18n="caelcsv.filter.all_columns">{all_columns}</option>
         </select>
-        <label class="sr-only" for="find-input">Filter query</label>
-        <input id="find-input" type="search" placeholder="Filter or find rows…" autocomplete="off" spellcheck="false">
-        <label class="pop-check filter-case-label" title="Case sensitive">
+        <label class="sr-only" for="find-input" data-i18n="caelcsv.a11y.filter_query">{filter_query_label}</label>
+        <input id="find-input" type="search" placeholder="{filter_placeholder}" data-i18n-placeholder="caelcsv.filter.placeholder" autocomplete="off" spellcheck="false">
+        <label class="pop-check filter-case-label" title="{case_sensitive_title}" data-i18n-title="caelcsv.filter.case_sensitive_title">
           <input id="filter-case" type="checkbox">
           <span>Aa</span>
         </label>
         <span id="find-count" aria-live="polite">0 / 0</span>
-        <button id="btn-find-prev" class="tb-btn" type="button" title="Previous match (Shift+Enter)">Prev</button>
-        <button id="btn-find-next" class="tb-btn" type="button" title="Next match (Enter)">Next</button>
-        <button id="btn-replace-toggle" class="tb-btn" type="button" title="Toggle Find &amp; Replace (Ctrl+H)" aria-expanded="false" aria-controls="replace-row">Replace</button>
-        <button id="btn-filter-clear" class="tb-btn" type="button" title="Clear filter">Clear</button>
-        <button id="btn-filter-close" class="tb-btn" type="button" title="Close filter bar (Esc)" aria-label="Close filter bar">✕</button>
+        <button id="btn-find-prev" class="tb-btn" type="button" title="{filter_prev_title}" data-i18n-title="caelcsv.filter.prev_title" data-i18n="caelcsv.filter.prev">{filter_prev}</button>
+        <button id="btn-find-next" class="tb-btn" type="button" title="{filter_next_title}" data-i18n-title="caelcsv.filter.next_title" data-i18n="caelcsv.filter.next">{filter_next}</button>
+        <button id="btn-replace-toggle" class="tb-btn" type="button" title="{replace_toggle_title}" data-i18n-title="caelcsv.filter.replace_toggle_title" aria-expanded="false" aria-controls="replace-row" data-i18n="caelcsv.filter.replace">{filter_replace}</button>
+        <button id="btn-filter-clear" class="tb-btn" type="button" title="{filter_clear_title}" data-i18n-title="caelcsv.filter.clear_title" data-i18n="caelcsv.filter.clear">{filter_clear}</button>
+        <button id="btn-filter-close" class="tb-btn" type="button" title="{filter_close_title}" data-i18n-title="caelcsv.filter.close_title" aria-label="{close_filter_bar_aria}" data-i18n-aria-label="caelcsv.a11y.close_filter_bar">✕</button>
       </div>
       <div id="replace-row" class="replace-row hidden">
-        <label class="sr-only" for="replace-input">Replace text</label>
-        <input id="replace-input" type="text" placeholder="Replace with…" autocomplete="off" spellcheck="false">
-        <label class="pop-check filter-case-label" title="Match entire cell">
+        <label class="sr-only" for="replace-input" data-i18n="caelcsv.a11y.replace_text">{replace_text_label}</label>
+        <input id="replace-input" type="text" placeholder="{replace_placeholder}" data-i18n-placeholder="caelcsv.filter.replace_placeholder" autocomplete="off" spellcheck="false">
+        <label class="pop-check filter-case-label" title="{whole_cell_title}" data-i18n-title="caelcsv.filter.whole_cell_title">
           <input id="replace-whole-cell" type="checkbox">
-          <span>Whole cell</span>
+          <span data-i18n="caelcsv.filter.whole_cell">{whole_cell}</span>
         </label>
-        <button id="btn-replace-one" class="tb-btn" type="button" title="Replace focused match" disabled>Replace</button>
-        <button id="btn-replace-all" class="tb-btn" type="button" title="Replace all matches in view" disabled>Replace All</button>
+        <button id="btn-replace-one" class="tb-btn" type="button" title="{replace_one_title}" data-i18n-title="caelcsv.filter.replace_one_title" disabled data-i18n="caelcsv.filter.replace">{filter_replace}</button>
+        <button id="btn-replace-all" class="tb-btn" type="button" title="{replace_all_title}" data-i18n-title="caelcsv.filter.replace_all_title" disabled data-i18n="caelcsv.filter.replace_all">{replace_all}</button>
       </div>
     </div>
 
     <div id="progress-wrap" class="progress-wrap hidden">
-      <progress id="busy-progress" aria-label="Processing table"></progress>
-      <span id="progress-label">Loading…</span>
+      <progress id="busy-progress" aria-label="{processing_table_aria}" data-i18n-aria-label="caelcsv.a11y.processing_table"></progress>
+      <span id="progress-label">{progress_loading}</span>
     </div>
 
     <div id="conflict-banner" class="conflict-banner hidden" role="alert" aria-live="assertive"></div>
 
     <main id="workspace">
-      <section id="empty-state" class="empty-state" aria-label="Welcome">
+      <section id="empty-state" class="empty-state" aria-label="{welcome_aria}" data-i18n-aria-label="caelcsv.a11y.welcome">
         <div class="empty-card">
           <img class="empty-icon" src="/icon-128.png" alt="">
           <h1>CaelCSV</h1>
-          <p class="empty-subtitle">Fast offline CSV &amp; TSV viewer, profiler, and spreadsheet-lite editor with formula-safe copy &amp; export.</p>
+          <p class="empty-subtitle" data-i18n="caelcsv.empty.subtitle">{empty_subtitle}</p>
           <div class="empty-actions">
-            <button id="btn-empty-open" class="about-btn about-btn-primary" type="button">Open CSV / TSV File…</button>
-            <button id="btn-empty-new" class="about-btn" type="button">New Empty CSV</button>
+            <button id="btn-empty-open" class="about-btn about-btn-primary" type="button" data-i18n="caelcsv.empty.open_file">{empty_open_file}</button>
+            <button id="btn-empty-new" class="about-btn" type="button" data-i18n="caelcsv.empty.new_csv">{empty_new_csv}</button>
           </div>
           <div id="recent-files-wrap" class="recent-files-wrap hidden">
-            <h2>Recent Files</h2>
+            <h2 data-i18n="caelcsv.empty.recent_files">{empty_recent_files}</h2>
             <ul id="recent-files-list" class="recent-files-list"></ul>
           </div>
-          <p class="empty-hint">Shortcuts: <kbd>Ctrl+N</kbd> New · <kbd>Ctrl+O</kbd> Open · <kbd>Ctrl+S</kbd> Save · <kbd>Ctrl+F</kbd> Filter · <kbd>Ctrl+H</kbd> Replace · <kbd>Ctrl+K</kbd> Commands</p>
+          <p class="empty-hint"><span data-i18n="caelcsv.empty.shortcuts_label">{empty_shortcuts_label}</span> <kbd>Ctrl+N</kbd> <span data-i18n="caelcsv.empty.shortcut_new">{empty_shortcut_new}</span> · <kbd>Ctrl+O</kbd> <span data-i18n="caelcsv.empty.shortcut_open">{empty_shortcut_open}</span> · <kbd>Ctrl+S</kbd> <span data-i18n="caelcsv.empty.shortcut_save">{empty_shortcut_save}</span> · <kbd>Ctrl+F</kbd> <span data-i18n="caelcsv.empty.shortcut_filter">{empty_shortcut_filter}</span> · <kbd>Ctrl+H</kbd> <span data-i18n="caelcsv.empty.shortcut_replace">{empty_shortcut_replace}</span> · <kbd>Ctrl+K</kbd> <span data-i18n="caelcsv.empty.shortcut_commands">{empty_shortcut_commands}</span></p>
         </div>
       </section>
 
       <div id="table-shell" class="table-shell hidden">
-        <div id="table-region" class="table-region" tabindex="-1" aria-label="Table viewer">
+        <div id="table-region" class="table-region" dir="ltr" tabindex="-1" aria-label="{table_viewer_aria}" data-i18n-aria-label="caelcsv.a11y.table_viewer">
           <div id="table-viewport" class="table-viewport">
-            <table id="data-table" class="csv-table" role="grid">
-              <caption id="table-caption" class="sr-only">CSV Table</caption>
+            <table id="data-table" class="csv-table" dir="ltr" role="grid">
+              <caption id="table-caption" class="sr-only">{table_caption_default}</caption>
               <colgroup id="table-colgroup"></colgroup>
               <thead id="table-head"></thead>
               <tbody id="table-body"></tbody>
@@ -204,35 +276,36 @@ pub fn build_index_html_with_css(
           </div>
         </div>
 
-        <aside id="profile-panel" class="profile-panel hidden" aria-label="Column profile">
+        <aside id="profile-panel" class="profile-panel hidden" aria-label="{column_profile_aria}" data-i18n-aria-label="caelcsv.a11y.column_profile">
           <div class="profile-header">
-            <h2>Column Profile</h2>
-            <button id="btn-profile-close" class="tb-btn" type="button" title="Close profile panel" aria-label="Close column profile">✕</button>
+            <h2 data-i18n="caelcsv.profile.title">{profile_title}</h2>
+            <button id="btn-profile-close" class="tb-btn" type="button" title="{profile_close_title}" data-i18n-title="caelcsv.profile.close_title" aria-label="{close_column_profile_aria}" data-i18n-aria-label="caelcsv.a11y.close_column_profile">✕</button>
           </div>
           <div id="profile-body" class="profile-body"></div>
         </aside>
       </div>
     </main>
 
-    <section id="cell-inspector" class="cell-inspector hidden" aria-label="Selected cell inspector">
+    <section id="cell-inspector" class="cell-inspector hidden" aria-label="{inspector_aria}" data-i18n-aria-label="caelcsv.a11y.selected_cell_inspector">
       <div class="inspector-meta">
         <div class="inspector-meta-left">
-          <span id="inspector-coord" class="inspector-coord">No cell selected</span>
+          <span id="inspector-coord" class="inspector-coord">{inspector_no_cell}</span>
           <span id="inspector-formula-badge" class="formula-badge hidden" role="status"></span>
         </div>
         <div class="inspector-actions">
-          <button id="btn-copy-cell-safe" class="about-btn" type="button" title="Copy cell value neutralized against spreadsheet formula injection" disabled>Copy Cell (Safe)</button>
-          <button id="btn-copy-cell-raw" class="about-btn" type="button" title="Copy literal unneutralized cell value" disabled>Copy Cell (Raw)</button>
-          <button id="btn-copy-row-safe" class="about-btn" type="button" title="Copy selected row as formula-safe RFC-4180 CSV" disabled>Copy Row (CSV Safe)</button>
+          <button id="btn-copy-cell-safe" class="about-btn" type="button" title="{copy_cell_safe_title}" data-i18n-title="caelcsv.inspector.copy_cell_safe_title" disabled data-i18n="caelcsv.inspector.copy_cell_safe">{copy_cell_safe}</button>
+          <button id="btn-copy-cell-raw" class="about-btn" type="button" title="{copy_cell_raw_title}" data-i18n-title="caelcsv.inspector.copy_cell_raw_title" disabled data-i18n="caelcsv.inspector.copy_cell_raw">{copy_cell_raw}</button>
+          <button id="btn-copy-row-safe" class="about-btn" type="button" title="{copy_row_safe_title}" data-i18n-title="caelcsv.inspector.copy_row_safe_title" disabled data-i18n="caelcsv.inspector.copy_row_safe">{copy_row_safe}</button>
         </div>
       </div>
-      <textarea id="inspector-value" class="inspector-value" readonly spellcheck="false" aria-label="Selected cell full text" placeholder="Select a cell to inspect its full text…"></textarea>
+      <textarea id="inspector-value" class="inspector-value" dir="ltr" readonly spellcheck="false" aria-label="{inspector_full_text_aria}" data-i18n-aria-label="caelcsv.a11y.selected_cell_full_text" placeholder="{inspector_placeholder}" data-i18n-placeholder="caelcsv.inspector.placeholder"></textarea>
     </section>
 
-    <footer id="status-bar" class="hidden" aria-label="Status bar"></footer>
+    <footer id="status-bar" class="hidden" aria-label="{status_bar_aria}" data-i18n-aria-label="caelcsv.a11y.status_bar"></footer>
 
     {overlays}
   </div>
+  <script nonce="{nonce}" src="/cael/i18n.js"></script>
   <script nonce="{nonce}" src="/cael/chrome.js"></script>
   <script nonce="{nonce}" src="/app.js"></script>
 </body>

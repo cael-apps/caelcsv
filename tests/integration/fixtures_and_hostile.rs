@@ -1,9 +1,15 @@
+use cael_core::i18n::{
+    build_boot_payload, build_localizer, parse_and_sanitize_catalog, BUILTIN_COMMON_LOCALES,
+};
 use cael_core::util::{canonical_local_path, contains_bidi_control, strip_bidi_controls};
 use cael_shell::csp::{build_csp, generate_nonce, safe_json_for_script_tag, CspOptions};
 use caelcsv::config::CaelCsvConfig;
 use caelcsv::engine::{CsvDocument, CsvError, InferredType, LineEndingStyle, QueryParams};
 use caelcsv::export::{export_filtered_csv, format_safe_csv_row, neutralize_formula_cell};
-use caelcsv::html::build_index_html_with_css;
+use caelcsv::html::{build_index_html, build_index_html_with_css, HtmlShellParams};
+use caelcsv::i18n::BUILTIN_APP_LOCALES;
+use caelcsv::{APP_META, APP_VERSION};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use tempfile::TempDir;
@@ -157,6 +163,15 @@ fn test_fixture_bidi_and_xss_neutralization() {
     assert!(!safe_json.contains("</script>"));
     assert!(!safe_json.contains("<img"));
 
+    let empty = BTreeMap::new();
+    let (localizer, _) = build_localizer(
+        "en-US",
+        "en-US",
+        BUILTIN_APP_LOCALES,
+        BUILTIN_COMMON_LOCALES,
+        &empty,
+        &empty,
+    );
     let html = build_index_html_with_css(
         &nonce,
         &csp,
@@ -164,6 +179,7 @@ fn test_fixture_bidi_and_xss_neutralization() {
         "html{} /* </style><script>alert(1)</script> */",
         "",
         &boot,
+        &localizer,
     );
     assert!(!html.contains("<img src=x onerror=alert(1)>"));
     // Both <style> blocks stay intact (no unescaped </style breakout).
@@ -336,4 +352,153 @@ fn test_csp_nonce_uniqueness_and_config_clamping() {
     cael_shell::config_store::ClampableConfig::clamp(&mut cfg);
     assert_eq!(cfg.zoom_percent, 50);
     assert_eq!(cfg.color_theme, "default");
+}
+
+#[test]
+fn test_html_arabic_rtl_and_hostile_dropin_escaping() {
+    let empty = BTreeMap::new();
+    let (ar_loc, _) = build_localizer(
+        "ar",
+        "en-US",
+        BUILTIN_APP_LOCALES,
+        BUILTIN_COMMON_LOCALES,
+        &empty,
+        &empty,
+    );
+    let ar_payload = build_boot_payload(
+        &APP_META,
+        "ar",
+        "en-US",
+        BUILTIN_APP_LOCALES,
+        BUILTIN_COMMON_LOCALES,
+        &empty,
+        &empty,
+        Vec::new(),
+    );
+    let cfg = CaelCsvConfig {
+        language: "ar".to_string(),
+        ..Default::default()
+    };
+    let html = build_index_html(&HtmlShellParams {
+        cfg: &cfg,
+        system_dark: true,
+        version: APP_VERSION,
+        themes: &[],
+        is_registered: false,
+        initial_error: None,
+        localizer: &ar_loc,
+        i18n: &ar_payload,
+    });
+
+    assert!(html.contains(r#"lang="ar""#), "missing lang=\"ar\"");
+    assert!(html.contains(r#"dir="rtl""#), "missing dir=\"rtl\"");
+
+    let i18n_pos = html
+        .find(r#"src="/cael/i18n.js""#)
+        .expect("missing /cael/i18n.js script");
+    let chrome_pos = html
+        .find(r#"src="/cael/chrome.js""#)
+        .expect("missing /cael/chrome.js script");
+    let app_pos = html
+        .find(r#"src="/app.js""#)
+        .expect("missing /app.js script");
+    assert!(
+        i18n_pos < chrome_pos && chrome_pos < app_pos,
+        "scripts must load in order: i18n.js -> chrome.js -> app.js"
+    );
+
+    assert!(
+        html.contains(r#"id="table-region" class="table-region" dir="ltr""#),
+        "#table-region must stay dir=\"ltr\""
+    );
+    assert!(
+        html.contains(r#"id="data-table" class="csv-table" dir="ltr""#),
+        "#data-table must stay dir=\"ltr\""
+    );
+    assert!(
+        html.contains(r#"id="inspector-value" class="inspector-value" dir="ltr""#),
+        "#inspector-value must stay dir=\"ltr\""
+    );
+    assert!(html.contains(r#"data-i18n="caelcsv.empty.open_file""#));
+    assert!(html.contains(r#"data-i18n-aria-label="caelcsv.a11y.toolbar""#));
+    assert!(html.contains(r#"data-i18n-placeholder="caelcsv.filter.placeholder""#));
+    assert!(html.contains(r#"data-i18n-title="caelcsv.filter.clear_title""#));
+    assert!(html.contains(r#""i18n":{"#));
+
+    // Hostile drop-in catalog: <script> breakout and unsafe BiDi override controls.
+    let hostile_json = r#"{
+        "_meta": {
+            "code": "zz-TEST",
+            "name": "Bad</script><script>alert(1)</script>\u202e",
+            "nativeName": "Native\u202e<img src=x onerror=alert(1)>",
+            "dir": "rtl",
+            "fallback": "en-US"
+        },
+        "strings": {
+            "caelcsv.empty.open_file": "</script><script>alert(2)</script>\u202eOpen\u2066Now\u2069",
+            "caelcsv.a11y.skip_to_table": "Skip\u202e<img src=x onerror=alert(3)>",
+            "common.a11y.context_menu": "Menu\u202e<b>bold</b>",
+            "common.a11y.command_palette": "Cmd\u2067<svg onload=alert(4)>"
+        }
+    }"#;
+    let hostile_cat = parse_and_sanitize_catalog(hostile_json.as_bytes(), "zz-TEST")
+        .expect("parse hostile drop-in");
+    let mut app_dropins = BTreeMap::new();
+    app_dropins.insert("zz-TEST".to_string(), hostile_cat);
+    let (hostile_loc, _) = build_localizer(
+        "zz-TEST",
+        "en-US",
+        BUILTIN_APP_LOCALES,
+        BUILTIN_COMMON_LOCALES,
+        &app_dropins,
+        &empty,
+    );
+    let hostile_payload = build_boot_payload(
+        &APP_META,
+        "zz-TEST",
+        "en-US",
+        BUILTIN_APP_LOCALES,
+        BUILTIN_COMMON_LOCALES,
+        &app_dropins,
+        &empty,
+        Vec::new(),
+    );
+    let hostile_cfg = CaelCsvConfig {
+        language: "zz-TEST".to_string(),
+        ..Default::default()
+    };
+    let hostile_html = build_index_html(&HtmlShellParams {
+        cfg: &hostile_cfg,
+        system_dark: true,
+        version: APP_VERSION,
+        themes: &[],
+        is_registered: false,
+        initial_error: None,
+        localizer: &hostile_loc,
+        i18n: &hostile_payload,
+    });
+
+    assert!(!hostile_html.contains("<script>alert(1)</script>"));
+    assert!(!hostile_html.contains("<script>alert(2)</script>"));
+    assert!(!hostile_html.contains("<img src=x onerror=alert(1)>"));
+    assert!(!hostile_html.contains("<img src=x onerror=alert(3)>"));
+    assert!(!hostile_html.contains("<svg onload=alert(4)>"));
+    assert!(!hostile_html.contains("<b>bold</b>"));
+    for ch in ['\u{202E}', '\u{2066}', '\u{2067}', '\u{2069}'] {
+        assert!(
+            !hostile_html.contains(ch),
+            "forbidden BiDi control U+{:04X} leaked into rendered HTML/boot payload",
+            ch as u32
+        );
+    }
+    // Verify the boot script block itself has no raw </script> breakout.
+    let boot_start = hostile_html
+        .find("window.__BOOT__=")
+        .expect("missing window.__BOOT__");
+    let boot_end = hostile_html[boot_start..]
+        .find("</script>")
+        .expect("missing closing script tag");
+    let boot_slice = &hostile_html[boot_start..boot_start + boot_end];
+    assert!(!boot_slice.contains("<img"));
+    assert!(!boot_slice.contains("<script"));
 }
