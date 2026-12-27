@@ -350,7 +350,7 @@
     "caelcsv.toast.recent_cleared": "Нещодавні файли очищено.",
     "caelcsv.toast.reloaded_from_disk": "Оновлений файл перезавантажено з диска.",
     "caelcsv.toast.exported_csv": "Експортовано безпечний для формул CSV до {name}.",
-    "caelcsv.toast.locale_exported": "Експортовано шаблон локалізації до {path}.",
+    "caelcsv.toast.locale_exported": "Експортовано шаблон локалізації до {name}.",
     "caelcsv.toast.locale_export_failed": "Не вдалося експортувати шаблон локалізації: {error}",
     "caelcsv.toast.cell_size_limit": "Значення клітинки перевищує максимальний розмір для редагування (200 KB).",
     "caelcsv.toast.col_name_size_limit": "Назва стовпця перевищує максимальний розмір для редагування (200 KB).",

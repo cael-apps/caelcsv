@@ -360,7 +360,7 @@
     "caelcsv.toast.recent_cleared": "تم مسح الملفات الأخيرة.",
     "caelcsv.toast.reloaded_from_disk": "تمت إعادة تحميل الملف المحدّث من القرص.",
     "caelcsv.toast.exported_csv": "تم تصدير CSV آمن ضد الصيغ إلى {name}.",
-    "caelcsv.toast.locale_exported": "تم تصدير قالب اللغة إلى {path}.",
+    "caelcsv.toast.locale_exported": "تم تصدير قالب اللغة إلى {name}.",
     "caelcsv.toast.locale_export_failed": "فشل تصدير قالب اللغة: {error}",
     "caelcsv.toast.cell_size_limit": "تتجاوز قيمة الخلية الحد الأقصى القابل للتحرير (200 KB).",
     "caelcsv.toast.col_name_size_limit": "يتجاوز اسم العمود الحد الأقصى القابل للتحرير (200 KB).",

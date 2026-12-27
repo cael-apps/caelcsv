@@ -1909,7 +1909,14 @@ impl AppState {
                 match build_export_locale_json(&mode, &self.cfg.language) {
                     Ok((suggested, json)) => {
                         let dir = APP_META.locales_dir();
+                        let dialog_title_key = if mode == "current" {
+                            "common.prefs.language.export_current"
+                        } else {
+                            "common.prefs.language.export_template"
+                        };
+                        let dialog_title = self.localizer.t(dialog_title_key).trim_end_matches('…');
                         let mut dialog = rfd::FileDialog::new()
+                            .set_title(dialog_title)
                             .add_filter("JSON", &["json"])
                             .set_file_name(&suggested);
                         if ensure_safe_dir(&dir).is_ok() {
@@ -1918,10 +1925,14 @@ impl AppState {
                         if let Some(target) = dialog.save_file() {
                             match write_exported_locale_atomic(&target, &json) {
                                 Ok(()) => {
-                                    let safe_path = strip_bidi_controls(&target.to_string_lossy());
+                                    let name = target
+                                        .file_name()
+                                        .and_then(|s| s.to_str())
+                                        .map(strip_bidi_controls)
+                                        .unwrap_or_else(|| strip_bidi_controls(&suggested));
                                     let msg = self.localizer.t_fmt(
                                         "caelcsv.toast.locale_exported",
-                                        &[("path", safe_path.as_str())],
+                                        &[("name", name.as_str())],
                                     );
                                     self.emit(webview, "toast", &json!({ "message": msg }));
                                 }
