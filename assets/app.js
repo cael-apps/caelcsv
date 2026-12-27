@@ -2,7 +2,25 @@
   "use strict";
 
   const CaelUI = window.CaelUI;
+  const I18n = window.CaelI18n;
   const BOOT = window.__BOOT__ || {};
+
+  function tStr(key, fallback, vars) {
+    if (I18n && typeof I18n.t === "function") {
+      const val = I18n.t(key, vars);
+      if (typeof val === "string" && val !== key) return val;
+    }
+    if (typeof fallback === "string" && vars && typeof vars === "object") {
+      return fallback.replace(/\{([A-Za-z0-9_]+)\}/g, (match, name) =>
+        Object.hasOwn(vars, name) ? String(vars[name]) : match,
+      );
+    }
+    return fallback !== undefined ? fallback : key;
+  }
+
+  if (I18n && typeof I18n.init === "function") {
+    I18n.init(BOOT.i18n);
+  }
   const BASE_ROW_HEIGHT = 26;
   const BASE_HEADER_HEIGHT = 30;
   const MAX_VIRTUAL_HEIGHT = 12_000_000;
@@ -59,12 +77,17 @@
     profileOpen: false,
     profileLoadedForDoc: -1,
     profileStale: false,
+    lastProfile: null,
     profileTimer: 0,
     filterTimer: 0,
     scrollRaf: 0,
     scrollEndTimer: 0,
     memoryTimer: 0,
+    lastRamBytes: null,
     lastMetricsText: "",
+    busyKind: null,
+    busyName: "",
+    busyLabel: "",
     config: Object.assign({}, BOOT.config || {}),
     themes: Array.isArray(BOOT.themes) ? BOOT.themes : [],
     recentFiles: Array.isArray(BOOT.recentFiles) ? BOOT.recentFiles : [],
@@ -160,7 +183,10 @@
       return measureCtx.measureText(s).width;
     };
 
-    let maxW = measure(headers[colIdx] || `Column ${colIdx + 1}`) + 30;
+    let maxW =
+      measure(
+        headers[colIdx] || tStr("caelcsv.table.column_n", "Column {index}", { index: colIdx + 1 }),
+      ) + 30;
     let sampled = 0;
     for (const entry of state.cache.values()) {
       if (sampled >= 200) break;
@@ -376,7 +402,9 @@
     if (nextVal === state.inspectorOriginalVal) return;
     if (utf8ByteLength(nextVal) > MAX_CELL_EDIT_BYTES) {
       inspEl.value = state.inspectorOriginalVal;
-      CaelUI.showToast("Cell value exceeds maximum editable size (200 KB).");
+      CaelUI.showToast(
+        tStr("caelcsv.toast.cell_size_limit", "Cell value exceeds maximum editable size (200 KB)."),
+      );
       return;
     }
     state.inspectorOriginalVal = nextVal;
@@ -476,7 +504,9 @@
     if (c < 0) return;
     commitActiveEdit("none");
     const headers = state.summary.headers || [];
-    const curName = String(headers[c] ?? `Column ${c + 1}`);
+    const curName = String(
+      headers[c] ?? tStr("caelcsv.table.column_n", "Column {index}", { index: c + 1 }),
+    );
 
     let modal = document.getElementById("rename-col-modal");
     if (!modal) {
@@ -497,11 +527,16 @@
     header.className = "app-dialog-header";
     const title = document.createElement("h2");
     title.id = "rename-col-title";
-    title.textContent = `Rename Column ${c + 1}`;
+    title.textContent = tStr("caelcsv.rename.title", "Rename Column {index}", {
+      index: formatNumber(c + 1),
+    });
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "tb-btn";
-    closeBtn.setAttribute("aria-label", "Close rename dialog");
+    closeBtn.setAttribute(
+      "aria-label",
+      tStr("caelcsv.a11y.close_rename_dialog", "Close rename dialog"),
+    );
     closeBtn.textContent = "✕";
     header.appendChild(title);
     header.appendChild(closeBtn);
@@ -511,7 +546,7 @@
     const label = document.createElement("label");
     label.className = "rename-col-label";
     label.setAttribute("for", "rename-col-input");
-    label.textContent = "Column header name";
+    label.textContent = tStr("caelcsv.rename.label", "Column header name");
     const input = document.createElement("input");
     input.id = "rename-col-input";
     input.type = "text";
@@ -525,11 +560,11 @@
     const cancelBtn = document.createElement("button");
     cancelBtn.type = "button";
     cancelBtn.className = "about-btn";
-    cancelBtn.textContent = "Cancel";
+    cancelBtn.textContent = tStr("common.dialog.cancel", "Cancel");
     const saveBtn = document.createElement("button");
     saveBtn.type = "submit";
     saveBtn.className = "about-btn about-btn-primary";
-    saveBtn.textContent = "Rename";
+    saveBtn.textContent = tStr("caelcsv.rename.submit", "Rename");
     actions.appendChild(saveBtn);
     actions.appendChild(cancelBtn);
 
@@ -556,7 +591,12 @@
       e.preventDefault();
       const next = input.value;
       if (utf8ByteLength(next) > MAX_CELL_EDIT_BYTES) {
-        CaelUI.showToast("Column name exceeds maximum editable size (200 KB).");
+        CaelUI.showToast(
+          tStr(
+            "caelcsv.toast.col_name_size_limit",
+            "Column name exceeds maximum editable size (200 KB).",
+          ),
+        );
         return;
       }
       close();
@@ -604,11 +644,11 @@
     actions.className = "conflict-actions";
 
     if (state.externalMissing) {
-      msg.textContent = "This file was deleted or moved on disk.";
+      msg.textContent = tStr("caelcsv.conflict.deleted", "This file was deleted or moved on disk.");
       const saveAsBtn = document.createElement("button");
       saveAsBtn.type = "button";
       saveAsBtn.className = "tb-btn conflict-btn-reload";
-      saveAsBtn.textContent = "Save As…";
+      saveAsBtn.textContent = tStr("caelcsv.menu.save_as", "Save As…");
       saveAsBtn.addEventListener("click", () => {
         ipcSend("resolve_conflict", {
           doc_version: state.docVersion,
@@ -618,7 +658,7 @@
       const keepBtn = document.createElement("button");
       keepBtn.type = "button";
       keepBtn.className = "tb-btn";
-      keepBtn.textContent = "Keep My Edits";
+      keepBtn.textContent = tStr("caelcsv.conflict.keep_edits", "Keep My Edits");
       keepBtn.addEventListener("click", () => {
         ipcSend("resolve_conflict", {
           doc_version: state.docVersion,
@@ -628,11 +668,14 @@
       actions.appendChild(saveAsBtn);
       actions.appendChild(keepBtn);
     } else if (state.readOnlyReloadAvailable) {
-      msg.textContent = "This file changed on disk. Reload to view the latest contents.";
+      msg.textContent = tStr(
+        "caelcsv.conflict.readonly_changed",
+        "This file changed on disk. Reload to view the latest contents.",
+      );
       const reloadBtn = document.createElement("button");
       reloadBtn.type = "button";
       reloadBtn.className = "tb-btn conflict-btn-reload";
-      reloadBtn.textContent = "Reload from Disk";
+      reloadBtn.textContent = tStr("caelcsv.conflict.reload", "Reload from Disk");
       reloadBtn.addEventListener("click", () => {
         ipcSend("resolve_conflict", {
           doc_version: state.docVersion,
@@ -642,7 +685,7 @@
       const dismissBtn = document.createElement("button");
       dismissBtn.type = "button";
       dismissBtn.className = "tb-btn";
-      dismissBtn.textContent = "Dismiss";
+      dismissBtn.textContent = tStr("caelcsv.conflict.dismiss", "Dismiss");
       dismissBtn.addEventListener("click", () => {
         ipcSend("resolve_conflict", {
           doc_version: state.docVersion,
@@ -652,11 +695,14 @@
       actions.appendChild(reloadBtn);
       actions.appendChild(dismissBtn);
     } else {
-      msg.textContent = "This file changed on disk while you have unsaved edits.";
+      msg.textContent = tStr(
+        "caelcsv.conflict.dirty_changed",
+        "This file changed on disk while you have unsaved edits.",
+      );
       const reloadBtn = document.createElement("button");
       reloadBtn.type = "button";
       reloadBtn.className = "tb-btn conflict-btn-reload";
-      reloadBtn.textContent = "Reload from Disk";
+      reloadBtn.textContent = tStr("caelcsv.conflict.reload", "Reload from Disk");
       reloadBtn.addEventListener("click", () => {
         ipcSend("resolve_conflict", {
           doc_version: state.docVersion,
@@ -666,7 +712,7 @@
       const keepBtn = document.createElement("button");
       keepBtn.type = "button";
       keepBtn.className = "tb-btn";
-      keepBtn.textContent = "Keep My Edits";
+      keepBtn.textContent = tStr("caelcsv.conflict.keep_edits", "Keep My Edits");
       keepBtn.addEventListener("click", () => {
         ipcSend("resolve_conflict", {
           doc_version: state.docVersion,
@@ -732,7 +778,7 @@
     if (!state.summary) return;
     const p = String(state.summary.path || state.summary.display_path || "");
     if (!p) return;
-    copyToClipboard(p, "Copied file path.");
+    copyToClipboard(p, tStr("caelcsv.toast.copied_file_path", "Copied file path."));
   }
 
   function syncMemoryPolling() {
@@ -741,6 +787,7 @@
       state.memoryTimer = 0;
     }
     if (!state.config.showMemoryMetrics) {
+      state.lastRamBytes = null;
       state.lastMetricsText = "";
       return;
     }
@@ -760,13 +807,28 @@
     }
   }
 
-  function formatNumber(n) {
+  function formatNumber(n, opts) {
     const v = Number(n);
     if (!Number.isFinite(v)) return "0";
-    return v.toLocaleString();
+    if (I18n && typeof I18n.formatNumber === "function") {
+      return I18n.formatNumber(v, opts);
+    }
+    return String(v);
+  }
+
+  function formatPercent(n, opts) {
+    const v = Number(n);
+    if (!Number.isFinite(v)) return "0%";
+    if (I18n && typeof I18n.formatPercent === "function") {
+      return I18n.formatPercent(v, opts);
+    }
+    return `${(v * 100).toFixed(0)}%`;
   }
 
   function formatBytes(bytes) {
+    if (I18n && typeof I18n.formatBytes === "function") {
+      return I18n.formatBytes(bytes);
+    }
     const b = Number(bytes) || 0;
     if (b < 1024) return `${b} B`;
     if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
@@ -774,14 +836,129 @@
     return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   }
 
+  function createLtrBdi(text, extraClass) {
+    const bdi = document.createElement("bdi");
+    bdi.className = extraClass ? `cael-ltr-isolate ${extraClass}` : "cael-ltr-isolate";
+    bdi.dir = "ltr";
+    bdi.textContent = String(text ?? "");
+    return bdi;
+  }
+
+  function appendTemplateWithNodes(container, template, nodeMap) {
+    let pos = 0;
+    const s = String(template ?? "");
+    while (pos < s.length) {
+      const open = s.indexOf("{", pos);
+      if (open === -1) {
+        container.appendChild(document.createTextNode(s.slice(pos)));
+        break;
+      }
+      if (open > pos) {
+        container.appendChild(document.createTextNode(s.slice(pos, open)));
+      }
+      const close = s.indexOf("}", open + 1);
+      if (close === -1) {
+        container.appendChild(document.createTextNode(s.slice(open)));
+        break;
+      }
+      const name = s.slice(open + 1, close);
+      if (nodeMap && Object.hasOwn(nodeMap, name)) {
+        const val = nodeMap[name];
+        container.appendChild(
+          val instanceof Node ? val : document.createTextNode(String(val ?? "")),
+        );
+      } else {
+        container.appendChild(document.createTextNode(s.slice(open, close + 1)));
+      }
+      pos = close + 1;
+    }
+  }
+
+  function appendWithCodeTokens(container, text, tokens) {
+    let remaining = String(text ?? "");
+    while (remaining.length > 0) {
+      let bestIdx = -1;
+      let bestTok = "";
+      for (const tok of tokens) {
+        const idx = remaining.indexOf(tok);
+        if (idx !== -1 && (bestIdx === -1 || idx < bestIdx)) {
+          bestIdx = idx;
+          bestTok = tok;
+        }
+      }
+      if (bestIdx === -1) {
+        container.appendChild(document.createTextNode(remaining));
+        break;
+      }
+      if (bestIdx > 0) {
+        container.appendChild(document.createTextNode(remaining.slice(0, bestIdx)));
+      }
+      const code = document.createElement("code");
+      code.dir = "ltr";
+      code.textContent = bestTok;
+      container.appendChild(code);
+      remaining = remaining.slice(bestIdx + bestTok.length);
+    }
+  }
+
+  function themeModeLabel(mode) {
+    if (mode === "light") return tStr("caelcsv.menu.theme_light", "Light");
+    if (mode === "dark") return tStr("caelcsv.menu.theme_dark", "Dark");
+    return tStr("caelcsv.menu.theme_system", "System");
+  }
+
+  function localizedDelimiterLabel(raw) {
+    const s = String(raw || "");
+    if (s === "Comma (,)") return tStr("caelcsv.menu.delim_comma", "Comma (,)");
+    if (s === "Tab (\\t)") return tStr("caelcsv.menu.delim_tab", "Tab (\\t)");
+    if (s === "Semicolon (;)") return tStr("caelcsv.menu.delim_semicolon", "Semicolon (;)");
+    if (s === "Pipe (|)") return tStr("caelcsv.menu.delim_pipe", "Pipe (|)");
+    if (s === "Custom") return tStr("caelcsv.menu.delim_custom", "Custom");
+    return s;
+  }
+
+  function profileTypeLabel(rawType) {
+    switch (String(rawType || "Empty")) {
+      case "Integer":
+        return tStr("caelcsv.profile.type_integer", "Integer");
+      case "Float":
+        return tStr("caelcsv.profile.type_float", "Float");
+      case "Boolean":
+        return tStr("caelcsv.profile.type_boolean", "Boolean");
+      case "Text":
+        return tStr("caelcsv.profile.type_text", "Text");
+      case "Mixed":
+        return tStr("caelcsv.profile.type_mixed", "Mixed");
+      default:
+        return tStr("caelcsv.profile.type_empty", "Empty");
+    }
+  }
+
+  function refreshProgressLabel() {
+    const txt = el("progress-label");
+    if (!txt) return;
+    if (state.busyKind === "indexing") {
+      txt.textContent = tStr("caelcsv.progress.indexing", "Indexing {name}…", {
+        name: state.busyName || tStr("caelcsv.progress.file_fallback", "file"),
+      });
+    } else if (state.busyKind === "custom") {
+      txt.textContent = state.busyLabel || tStr("caelcsv.progress.working", "Working…");
+    } else {
+      txt.textContent = tStr("caelcsv.progress.loading", "Loading…");
+    }
+  }
+
   function setBusy(busy, label) {
     const wrap = el("progress-wrap");
     const txt = el("progress-label");
     if (!wrap) return;
     if (busy) {
-      if (txt) txt.textContent = label || "Working…";
+      if (txt) txt.textContent = label || tStr("caelcsv.progress.working", "Working…");
       wrap.classList.remove("hidden");
     } else {
+      state.busyKind = null;
+      state.busyName = "";
+      state.busyLabel = "";
       wrap.classList.add("hidden");
     }
   }
@@ -832,13 +1009,9 @@
       const parts = display.split(/[\\/]/);
       const baseName = parts[parts.length - 1] || display;
 
-      const nameSpan = document.createElement("span");
-      nameSpan.className = "recent-file-name";
-      nameSpan.textContent = baseName;
-
-      const pathSpan = document.createElement("span");
-      pathSpan.className = "recent-file-path";
-      pathSpan.textContent = display;
+      const nameSpan = createLtrBdi(baseName, "recent-file-name");
+      const pathSpan = createLtrBdi(display, "recent-file-path");
+      pathSpan.title = display;
 
       btn.appendChild(nameSpan);
       btn.appendChild(pathSpan);
@@ -860,16 +1033,19 @@
   function buildFileMenuItems() {
     const hasDoc = Boolean(state.summary);
     const canSave = hasDoc && state.editable && (state.dirty || state.isUntitled);
-    const revealLabel = BOOT.isWindows === false ? "Reveal in File Manager" : "Reveal in Explorer";
+    const revealLabel =
+      BOOT.isWindows === false
+        ? tStr("caelcsv.menu.reveal_file_manager", "Reveal in File Manager")
+        : tStr("caelcsv.menu.reveal_explorer", "Reveal in Explorer");
     const items = [
       {
-        label: "New Empty CSV",
+        label: tStr("caelcsv.menu.new_empty_csv", "New Empty CSV"),
         shortcut: "Ctrl+N",
         shortcutAria: "Control+N",
         onClick: () => triggerNewUntitled(),
       },
       {
-        label: "Open File…",
+        label: tStr("caelcsv.menu.open_file", "Open File…"),
         shortcut: "Ctrl+O",
         shortcutAria: "Control+O",
         onClick: () => {
@@ -878,28 +1054,28 @@
         },
       },
       {
-        label: "Save",
+        label: tStr("caelcsv.menu.save", "Save"),
         shortcut: "Ctrl+S",
         shortcutAria: "Control+S",
         disabled: !canSave,
         onClick: () => triggerSave(false),
       },
       {
-        label: "Save As…",
+        label: tStr("caelcsv.menu.save_as", "Save As…"),
         shortcut: "Ctrl+Shift+S",
         shortcutAria: "Control+Shift+S",
         disabled: !hasDoc || !state.editable,
         onClick: () => triggerSave(true),
       },
       {
-        label: "Reload",
+        label: tStr("caelcsv.menu.reload", "Reload"),
         shortcut: "Ctrl+R",
         shortcutAria: "Control+R",
         disabled: !hasDoc || state.isUntitled,
         onClick: () => triggerReload(),
       },
       {
-        label: "Export Filtered CSV…",
+        label: tStr("caelcsv.menu.export_filtered_csv", "Export Filtered CSV…"),
         disabled: !hasDoc,
         onClick: () => {
           if (state.summary) {
@@ -917,7 +1093,7 @@
         onClick: () => revealCurrentFile(),
       },
       { type: "divider" },
-      { type: "section", label: "Recent Files" },
+      { type: "section", label: tStr("caelcsv.menu.recent_files", "Recent Files") },
     ];
 
     if (state.recentFiles && state.recentFiles.length > 0) {
@@ -933,25 +1109,28 @@
         });
       });
     } else {
-      items.push({ label: "No recent files", disabled: true });
+      items.push({
+        label: tStr("caelcsv.menu.no_recent_files", "No recent files"),
+        disabled: true,
+      });
     }
 
     items.push(
       {
-        label: "Clear Recent Files",
+        label: tStr("caelcsv.menu.clear_recent_files", "Clear Recent Files"),
         disabled: !state.recentFiles || state.recentFiles.length === 0,
         onClick: () => ipcSend("clear_recent_files"),
       },
       { type: "divider" },
       {
-        label: "Preferences…",
+        label: tStr("caelcsv.menu.preferences", "Preferences…"),
         shortcut: "Ctrl+,",
         shortcutAria: "Control+Comma",
         onClick: () => openPreferences(),
       },
       { type: "divider" },
       {
-        label: "Exit",
+        label: tStr("caelcsv.menu.exit", "Exit"),
         shortcut: "Alt+F4",
         shortcutAria: "Alt+F4",
         onClick: () => {
@@ -972,14 +1151,14 @@
     const canDelCol = canEdit && (state.summary?.col_count || 0) > 1 && state.selectedCol >= 0;
     return [
       {
-        label: "Undo",
+        label: tStr("caelcsv.menu.undo", "Undo"),
         shortcut: "Ctrl+Z",
         shortcutAria: "Control+Z",
         disabled: !state.canUndo,
         onClick: () => triggerUndo(),
       },
       {
-        label: "Redo",
+        label: tStr("caelcsv.menu.redo", "Redo"),
         shortcut: "Ctrl+Y",
         shortcutAria: "Control+Y",
         disabled: !state.canRedo,
@@ -987,45 +1166,45 @@
       },
       { type: "divider" },
       {
-        label: "Edit Cell",
+        label: tStr("caelcsv.menu.edit_cell", "Edit Cell"),
         shortcut: "F2",
         shortcutAria: "F2",
         disabled: !canEdit || !hasCell,
         onClick: () => startCellEdit(state.selectedRow, state.selectedCol),
       },
       {
-        label: "Insert Row Above",
+        label: tStr("caelcsv.menu.insert_row_above", "Insert Row Above"),
         disabled: !canEdit,
         onClick: () => triggerInsertRow("above"),
       },
       {
-        label: "Insert Row Below",
+        label: tStr("caelcsv.menu.insert_row_below", "Insert Row Below"),
         disabled: !canEdit,
         onClick: () => triggerInsertRow("below"),
       },
       {
-        label: "Delete Row",
+        label: tStr("caelcsv.menu.delete_row", "Delete Row"),
         disabled: !canEdit || !hasRow,
         onClick: () => triggerDeleteRow(),
       },
       { type: "divider" },
       {
-        label: "Insert Column Left",
+        label: tStr("caelcsv.menu.insert_col_left", "Insert Column Left"),
         disabled: !canEdit || state.selectedCol < 0,
         onClick: () => triggerInsertColumn("left"),
       },
       {
-        label: "Insert Column Right",
+        label: tStr("caelcsv.menu.insert_col_right", "Insert Column Right"),
         disabled: !canEdit || state.selectedCol < 0,
         onClick: () => triggerInsertColumn("right"),
       },
       {
-        label: "Rename Column…",
+        label: tStr("caelcsv.menu.rename_col", "Rename Column…"),
         disabled: !canRename,
         onClick: () => openRenameColumnModal(),
       },
       {
-        label: "Delete Column",
+        label: tStr("caelcsv.menu.delete_col", "Delete Column"),
         disabled: !canDelCol,
         onClick: () => triggerDeleteColumn(),
       },
@@ -1033,21 +1212,21 @@
       ...(isMultiCellSelection()
         ? [
             {
-              label: "Copy Range (TSV Safe)",
+              label: tStr("caelcsv.menu.copy_range_tsv_safe", "Copy Range (TSV Safe)"),
               shortcut: "Ctrl+C",
               shortcutAria: "Control+C",
               onClick: () => triggerCopyRange(true, "tsv"),
             },
             {
-              label: "Copy Range (TSV Raw)",
+              label: tStr("caelcsv.menu.copy_range_tsv_raw", "Copy Range (TSV Raw)"),
               onClick: () => triggerCopyRange(false, "tsv"),
             },
             {
-              label: "Copy Range (CSV Safe)",
+              label: tStr("caelcsv.menu.copy_range_csv_safe", "Copy Range (CSV Safe)"),
               onClick: () => triggerCopyRange(true, "csv"),
             },
             {
-              label: "Clear Selected Cells",
+              label: tStr("caelcsv.menu.clear_selected_cells", "Clear Selected Cells"),
               shortcut: "Delete",
               disabled: !canEdit,
               onClick: () => triggerClearRange(),
@@ -1055,7 +1234,7 @@
           ]
         : [
             {
-              label: "Copy Cell (Safe)",
+              label: tStr("caelcsv.menu.copy_cell_safe", "Copy Cell (Safe)"),
               disabled: !hasCell,
               onClick: () => {
                 ipcSend("copy_cell", {
@@ -1068,7 +1247,7 @@
               },
             },
             {
-              label: "Copy Cell (Raw)",
+              label: tStr("caelcsv.menu.copy_cell_raw", "Copy Cell (Raw)"),
               disabled: !hasCell,
               onClick: () => {
                 ipcSend("copy_cell", {
@@ -1082,7 +1261,7 @@
             },
           ]),
       {
-        label: "Copy Row (CSV Safe)",
+        label: tStr("caelcsv.menu.copy_row_csv_safe", "Copy Row (CSV Safe)"),
         disabled: !hasRow,
         onClick: () => {
           ipcSend("copy_row", {
@@ -1094,19 +1273,19 @@
         },
       },
       {
-        label: "Copy File Path",
+        label: tStr("caelcsv.menu.copy_file_path", "Copy File Path"),
         disabled: !hasDoc || state.isUntitled,
         onClick: () => copyFilePath(),
       },
       { type: "divider" },
       {
-        label: "Filter Table…",
+        label: tStr("caelcsv.menu.filter_table", "Filter Table…"),
         shortcut: "Ctrl+F",
         shortcutAria: "Control+F",
         onClick: () => toggleFilterBar(true),
       },
       {
-        label: "Find & Replace…",
+        label: tStr("caelcsv.menu.find_replace", "Find & Replace…"),
         shortcut: "Ctrl+H",
         shortcutAria: "Control+H",
         onClick: () => toggleReplaceBar(true),
@@ -1119,30 +1298,30 @@
     const hasHeader = Boolean(state.summary?.has_header);
     const curMode = String(state.config.themeMode || "system");
     const delimChoices = [
-      ["auto", "Auto"],
-      [",", "Comma (,)"],
-      ["tab", "Tab (\\t)"],
-      [";", "Semicolon (;)"],
-      ["|", "Pipe (|)"],
+      ["auto", tStr("caelcsv.menu.delim_auto", "Auto")],
+      [",", tStr("caelcsv.menu.delim_comma", "Comma (,)")],
+      ["tab", tStr("caelcsv.menu.delim_tab", "Tab (\\t)")],
+      [";", tStr("caelcsv.menu.delim_semicolon", "Semicolon (;)")],
+      ["|", tStr("caelcsv.menu.delim_pipe", "Pipe (|)")],
     ];
 
     return [
       {
-        label: "Command Palette…",
+        label: tStr("caelcsv.menu.command_palette", "Command Palette…"),
         shortcut: "Ctrl+K",
         shortcutAria: "Control+K",
         onClick: () => openPalette(),
       },
       { type: "divider" },
       {
-        label: "Column Profile",
+        label: tStr("caelcsv.menu.column_profile", "Column Profile"),
         role: "menuitemcheckbox",
         checked: state.profileOpen,
         disabled: !hasDoc,
         onClick: () => toggleProfilePanel(),
       },
       {
-        label: "First Row is Header",
+        label: tStr("caelcsv.menu.first_row_header", "First Row is Header"),
         role: "menuitemcheckbox",
         checked: hasHeader,
         disabled: !hasDoc,
@@ -1155,7 +1334,7 @@
           }
         },
       },
-      { type: "section", label: "Delimiter" },
+      { type: "section", label: tStr("caelcsv.menu.delimiter", "Delimiter") },
       ...delimChoices.map(([val, label]) => ({
         label,
         role: "menuitemradio",
@@ -1165,27 +1344,27 @@
       })),
       { type: "divider" },
       {
-        label: "Zoom In",
+        label: tStr("caelcsv.menu.zoom_in", "Zoom In"),
         shortcut: "Ctrl+=",
         shortcutAria: "Control+Equal",
         onClick: () => adjustZoom(10),
       },
       {
-        label: "Zoom Out",
+        label: tStr("caelcsv.menu.zoom_out", "Zoom Out"),
         shortcut: "Ctrl+-",
         shortcutAria: "Control+Minus",
         onClick: () => adjustZoom(-10),
       },
       {
-        label: "Reset Zoom",
+        label: tStr("caelcsv.menu.reset_zoom", "Reset Zoom"),
         shortcut: "Ctrl+0",
         shortcutAria: "Control+0",
         onClick: () => setZoomPercent(100),
       },
       { type: "divider" },
-      { type: "section", label: "Theme Mode" },
+      { type: "section", label: tStr("caelcsv.menu.theme_mode", "Theme Mode") },
       ...["system", "light", "dark"].map((mode) => ({
-        label: mode === "light" ? "Light" : mode === "dark" ? "Dark" : "System",
+        label: themeModeLabel(mode),
         role: "menuitemradio",
         checked: curMode === mode,
         onClick: () => {
@@ -1195,7 +1374,7 @@
       })),
       { type: "divider" },
       {
-        label: "Always on Top",
+        label: tStr("caelcsv.menu.always_on_top", "Always on Top"),
         role: "menuitemcheckbox",
         checked: Boolean(state.config.alwaysOnTop),
         shortcut: "Ctrl+Shift+P",
@@ -1203,7 +1382,7 @@
         onClick: () => ipcSend("toggle_always_on_top"),
       },
       {
-        label: "Show Memory Metrics",
+        label: tStr("caelcsv.menu.show_memory_metrics", "Show Memory Metrics"),
         role: "menuitemcheckbox",
         checked: Boolean(state.config.showMemoryMetrics),
         onClick: () => {
@@ -1220,7 +1399,7 @@
       CaelUI.openMenuPopover({
         kind,
         anchorId,
-        ariaLabel: "File menu",
+        ariaLabel: tStr("caelcsv.menu.file_aria", "File menu"),
         focusFirst,
         items: buildFileMenuItems(),
       });
@@ -1228,7 +1407,7 @@
       CaelUI.openMenuPopover({
         kind,
         anchorId,
-        ariaLabel: "Edit menu",
+        ariaLabel: tStr("caelcsv.menu.edit_aria", "Edit menu"),
         focusFirst,
         items: buildEditMenuItems(),
       });
@@ -1236,7 +1415,7 @@
       CaelUI.openMenuPopover({
         kind,
         anchorId,
-        ariaLabel: "View menu",
+        ariaLabel: tStr("caelcsv.menu.view_aria", "View menu"),
         focusFirst,
         items: buildViewMenuItems(),
       });
@@ -1252,19 +1431,19 @@
     const delimLabel = document.createElement("label");
     delimLabel.className = "tb-inline-label";
     delimLabel.setAttribute("for", "sel-delimiter");
-    delimLabel.textContent = "Delim";
+    delimLabel.textContent = tStr("caelcsv.toolbar.delim_label", "Delim");
 
     const delimSelect = document.createElement("select");
     delimSelect.id = "sel-delimiter";
     delimSelect.className = "tb-select";
-    delimSelect.title = "Delimiter";
-    delimSelect.setAttribute("aria-label", "Delimiter");
+    delimSelect.title = tStr("caelcsv.menu.delimiter", "Delimiter");
+    delimSelect.setAttribute("aria-label", tStr("caelcsv.menu.delimiter", "Delimiter"));
     [
-      ["auto", "Auto"],
-      [",", "Comma (,)"],
-      ["tab", "Tab (\\t)"],
-      [";", "Semicolon (;)"],
-      ["|", "Pipe (|)"],
+      ["auto", tStr("caelcsv.menu.delim_auto", "Auto")],
+      [",", tStr("caelcsv.menu.delim_comma", "Comma (,)")],
+      ["tab", tStr("caelcsv.menu.delim_tab", "Tab (\\t)")],
+      [";", tStr("caelcsv.menu.delim_semicolon", "Semicolon (;)")],
+      ["|", tStr("caelcsv.menu.delim_pipe", "Pipe (|)")],
     ].forEach(([val, text]) => {
       const opt = document.createElement("option");
       opt.value = val;
@@ -1282,9 +1461,9 @@
     const hasHeader = Boolean(state.summary.has_header);
     const headerBtn = {
       id: "btn-header-toggle",
-      label: "Header",
-      title: "Toggle first row as header",
-      ariaLabel: "First row is header",
+      label: tStr("caelcsv.toolbar.header", "Header"),
+      title: tStr("caelcsv.toolbar.header_title", "Toggle first row as header"),
+      ariaLabel: tStr("caelcsv.menu.first_row_header", "First Row is Header"),
       ariaPressed: hasHeader,
       active: hasHeader,
       onClick: () => {
@@ -1307,9 +1486,24 @@
 
     CaelUI.renderStandardToolbar(toolbarEl, {
       menus: [
-        { id: "file", kind: "file", label: "File", title: "File menu" },
-        { id: "edit", kind: "edit", label: "Edit", title: "Edit menu" },
-        { id: "view", kind: "view", label: "View", title: "View menu" },
+        {
+          id: "file",
+          kind: "file",
+          label: tStr("caelcsv.menu.file", "File"),
+          title: tStr("caelcsv.menu.file_aria", "File menu"),
+        },
+        {
+          id: "edit",
+          kind: "edit",
+          label: tStr("caelcsv.menu.edit", "Edit"),
+          title: tStr("caelcsv.menu.edit_aria", "Edit menu"),
+        },
+        {
+          id: "view",
+          kind: "view",
+          label: tStr("caelcsv.menu.view", "View"),
+          title: tStr("caelcsv.menu.view_aria", "View menu"),
+        },
       ],
       onOpenMenu: openToolbarMenu,
       onCommands: () => openPalette(),
@@ -1317,27 +1511,31 @@
       quickActions: [
         {
           id: "btn-save",
-          label: state.dirty ? "● Save" : "Save",
+          label: state.dirty
+            ? tStr("caelcsv.toolbar.save_dirty", "● Save")
+            : tStr("caelcsv.toolbar.save", "Save"),
           extraClass: state.dirty ? "tb-save-dirty" : "",
-          title: "Save (Ctrl+S)",
-          ariaLabel: state.dirty ? "Save modified file" : "Save file",
+          title: tStr("caelcsv.toolbar.save_title", "Save (Ctrl+S)"),
+          ariaLabel: state.dirty
+            ? tStr("caelcsv.toolbar.save_dirty_aria", "Save modified file")
+            : tStr("caelcsv.toolbar.save_aria", "Save file"),
           disabled: !hasDoc || !state.editable || (!state.dirty && !state.isUntitled),
           onClick: () => triggerSave(false),
         },
         {
           id: "btn-reload",
           icon: "reload",
-          title: "Reload file (Ctrl+R / F5)",
-          ariaLabel: "Reload file",
+          title: tStr("caelcsv.toolbar.reload_title", "Reload file (Ctrl+R / F5)"),
+          ariaLabel: tStr("caelcsv.toolbar.reload_aria", "Reload file"),
           disabled: !hasDoc || state.isUntitled,
           onClick: () => triggerReload(),
         },
         {
           id: "btn-profile-toggle",
           icon: "toc",
-          label: "Profile",
-          title: "Toggle Column Profile sidebar",
-          ariaLabel: "Column Profile",
+          label: tStr("caelcsv.toolbar.profile", "Profile"),
+          title: tStr("caelcsv.toolbar.profile_title", "Toggle Column Profile sidebar"),
+          ariaLabel: tStr("caelcsv.menu.column_profile", "Column Profile"),
           ariaExpanded: state.profileOpen,
           ariaPressed: state.profileOpen,
           active: state.profileOpen,
@@ -1347,9 +1545,9 @@
         {
           id: "btn-filter-toggle",
           icon: "search",
-          label: "Filter",
-          title: "Filter table (Ctrl+F)",
-          ariaLabel: "Filter table",
+          label: tStr("caelcsv.toolbar.filter", "Filter"),
+          title: tStr("caelcsv.toolbar.filter_title", "Filter table (Ctrl+F)"),
+          ariaLabel: tStr("caelcsv.a11y.filter_table", "Filter table"),
           ariaExpanded: filterOpen,
           ariaPressed: filterOpen,
           active: filterOpen,
@@ -1401,16 +1599,18 @@
     if (state.dirty) {
       leftItems.push({
         id: "sb-dirty",
-        text: "● Modified",
+        text: tStr("caelcsv.status.modified", "● Modified"),
         extraClass: "sb-dirty",
         sepBefore: showMetrics,
       });
     } else if (!state.editable) {
       leftItems.push({
         id: "sb-readonly",
-        text: "Read-only",
+        text: tStr("caelcsv.status.read_only", "Read-only"),
         extraClass: "sb-readonly",
-        title: state.readOnlyReason || "Opened in read-only fast mode",
+        title:
+          state.readOnlyReason ||
+          tStr("caelcsv.status.read_only_title", "Opened in read-only fast mode"),
         sepBefore: showMetrics,
       });
     }
@@ -1431,29 +1631,37 @@
     if (sum.delimiter_label) {
       leftItems.push({
         id: "sb-delim",
-        text: sum.delimiter_label,
+        text: localizedDelimiterLabel(sum.delimiter_label),
         sepBefore: true,
       });
     }
 
     const warnings = [];
     if (diag.invalid_utf8_bytes_replaced > 0) {
-      warnings.push(`${diag.invalid_utf8_bytes_replaced} invalid UTF-8`);
+      warnings.push(
+        tStr("caelcsv.status.warn_invalid_utf8", "{count} invalid UTF-8", {
+          count: formatNumber(diag.invalid_utf8_bytes_replaced),
+        }),
+      );
     }
     if (diag.unclosed_quote_recovered) {
-      warnings.push("unclosed quote");
+      warnings.push(tStr("caelcsv.status.warn_unclosed_quote", "unclosed quote"));
     }
     if (diag.ragged_row_count > 0) {
-      warnings.push(`${formatNumber(diag.ragged_row_count)} ragged`);
+      warnings.push(
+        tStr("caelcsv.status.warn_ragged", "{count} ragged", {
+          count: formatNumber(diag.ragged_row_count),
+        }),
+      );
     }
     if (diag.had_bidi_controls) {
-      warnings.push("BiDi chars");
+      warnings.push(tStr("caelcsv.status.warn_bidi", "BiDi chars"));
     }
     if (diag.column_limit_hit) {
-      warnings.push("col limit hit");
+      warnings.push(tStr("caelcsv.status.warn_col_limit", "col limit hit"));
     }
     if (diag.field_truncated) {
-      warnings.push("field truncated");
+      warnings.push(tStr("caelcsv.status.warn_field_truncated", "field truncated"));
     }
 
     if (warnings.length > 0) {
@@ -1465,21 +1673,39 @@
       });
     }
 
-    const rowPart =
-      state.totalView !== total
-        ? `${formatNumber(state.totalView)} / ${formatNumber(total)} rows`
-        : `${formatNumber(total)} rows`;
-    const colPart = `${formatNumber(sum.col_count || 0)} cols`;
-    const sizePart = formatBytes(sum.file_size || 0);
+    const colPart = tStr("caelcsv.count.cols_short", "{count} cols", {
+      count: Number(sum.col_count) || 0,
+    });
+    const sizeBdi = createLtrBdi(formatBytes(sum.file_size || 0));
+    const summarySpan = document.createElement("span");
+    summarySpan.id = "sb-summary";
+    summarySpan.className = "sb-item sb-mono";
+    summarySpan.title = sum.display_path || sum.path || "";
 
-    const rightItems = [
-      {
-        id: "sb-summary",
-        text: `${rowPart} · ${colPart} · ${sizePart}`,
-        mono: true,
-        title: sum.display_path || sum.path || "",
-      },
-    ];
+    if (state.totalView !== total) {
+      appendTemplateWithNodes(
+        summarySpan,
+        tStr("caelcsv.status.summary_filtered", "{filtered} / {total} · {cols} · {size}"),
+        {
+          filtered: formatNumber(state.totalView),
+          total: formatNumber(total),
+          cols: colPart,
+          size: sizeBdi,
+        },
+      );
+    } else {
+      appendTemplateWithNodes(
+        summarySpan,
+        tStr("caelcsv.status.summary", "{rows} · {cols} · {size}"),
+        {
+          rows: tStr("caelcsv.count.rows", "{count} rows", { count: Number(total) || 0 }),
+          cols: colPart,
+          size: sizeBdi,
+        },
+      );
+    }
+
+    const rightItems = [summarySpan];
 
     CaelUI.renderStandardStatusBar(barEl, {
       showMetrics,
@@ -1496,14 +1722,20 @@
     sel.textContent = "";
     const allOpt = document.createElement("option");
     allOpt.value = "all";
-    allOpt.textContent = "All columns";
+    allOpt.textContent = tStr("caelcsv.filter.all_columns", "All columns");
     sel.appendChild(allOpt);
 
     const headers = state.summary.display_headers || state.summary.headers || [];
     headers.forEach((h, idx) => {
       const opt = document.createElement("option");
       opt.value = String(idx);
-      opt.textContent = `${idx + 1}: ${String(h || `Column ${idx + 1}`)}`;
+      const colName = String(
+        h || tStr("caelcsv.table.column_n", "Column {index}", { index: idx + 1 }),
+      );
+      opt.textContent = tStr("caelcsv.table.col_option", "{index}: {name}", {
+        index: formatNumber(idx + 1),
+        name: colName,
+      });
       sel.appendChild(opt);
     });
 
@@ -1527,7 +1759,17 @@
       tableEl.setAttribute("aria-readonly", state.editable ? "false" : "true");
     }
     if (caption) {
-      caption.textContent = `${state.summary.display_name || "CSV table"} — ${formatNumber(state.totalView)} rows, ${formatNumber(state.summary.col_count || 0)} columns`;
+      caption.textContent = tStr("caelcsv.table.caption", "{name} — {rows}, {columns}", {
+        name:
+          state.summary.display_name ||
+          tStr("caelcsv.a11y.table_caption_default", "CSV Table"),
+        rows: tStr("caelcsv.count.rows", "{count} rows", {
+          count: Number(state.totalView) || 0,
+        }),
+        columns: tStr("caelcsv.count.columns", "{count} columns", {
+          count: Number(state.summary.col_count) || 0,
+        }),
+      });
     }
 
     thead.textContent = "";
@@ -1559,13 +1801,17 @@
       btn.type = "button";
       btn.id = `col-hdr-${c}`;
       btn.className = "csv-sort-btn";
-      btn.setAttribute("aria-description", "Sortable");
+      btn.setAttribute("aria-description", tStr("caelcsv.a11y.sortable", "Sortable"));
 
-      const labelText = String(headers[c] || `Column ${c + 1}`);
+      const labelText = String(
+        headers[c] || tStr("caelcsv.table.column_n", "Column {index}", { index: c + 1 }),
+      );
       const labelSpan = document.createElement("span");
       labelSpan.className = "csv-th-label";
       labelSpan.textContent = labelText;
-      btn.title = `${labelText} (Alt+←/→ to resize)`;
+      btn.title = tStr("caelcsv.table.header_resize_title", "{name} (Alt+←/→ to resize)", {
+        name: labelText,
+      });
 
       const glyph = document.createElement("span");
       glyph.className = "csv-sort-glyph";
@@ -1599,7 +1845,10 @@
       resizer.className = "csv-col-resizer";
       resizer.setAttribute("role", "separator");
       resizer.setAttribute("aria-orientation", "vertical");
-      resizer.setAttribute("aria-label", `Resize column ${labelText}`);
+      resizer.setAttribute(
+        "aria-label",
+        tStr("caelcsv.a11y.resize_column", "Resize column {name}", { name: labelText }),
+      );
       resizer.addEventListener("click", (e) => e.stopPropagation());
       resizer.addEventListener("dblclick", (e) => {
         e.stopPropagation();
@@ -1649,28 +1898,30 @@
     const canRename = canEdit && Boolean(state.summary.has_header);
     const canDel = canEdit && (state.summary.col_count || 0) > 1;
     const headers = state.summary.display_headers || state.summary.headers || [];
-    const labelText = String(headers[colIdx] || `Column ${colIdx + 1}`);
+    const labelText = String(
+      headers[colIdx] || tStr("caelcsv.table.column_n", "Column {index}", { index: colIdx + 1 }),
+    );
     const isRightAligned = state.rightAlignedCols.has(colIdx);
     CaelUI.openMenuPopover({
       kind: `col_${colIdx}`,
       anchorId,
-      ariaLabel: `Column ${labelText} menu`,
+      ariaLabel: tStr("caelcsv.a11y.column_menu", "Column {name} menu", { name: labelText }),
       focusFirst: true,
       items: [
         {
-          label: "Sort / Toggle Sort",
+          label: tStr("caelcsv.menu.sort_toggle", "Sort / Toggle Sort"),
           onClick: () => toggleSort(colIdx, labelText),
         },
         {
-          label: "Auto-fit Column Width",
+          label: tStr("caelcsv.menu.autofit_col_width", "Auto-fit Column Width"),
           onClick: () => autoFitColumn(colIdx),
         },
         {
-          label: "Reset All Column Widths",
+          label: tStr("caelcsv.menu.reset_col_widths", "Reset All Column Widths"),
           onClick: () => resetAllColumnWidths(),
         },
         {
-          label: "Align Right (Numeric)",
+          label: tStr("caelcsv.menu.align_right_numeric", "Align Right (Numeric)"),
           role: "menuitemcheckbox",
           checked: isRightAligned,
           onClick: () => {
@@ -1685,22 +1936,22 @@
         },
         { type: "divider" },
         {
-          label: "Insert Column Left",
+          label: tStr("caelcsv.menu.insert_col_left", "Insert Column Left"),
           disabled: !canEdit,
           onClick: () => triggerInsertColumn("left", colIdx),
         },
         {
-          label: "Insert Column Right",
+          label: tStr("caelcsv.menu.insert_col_right", "Insert Column Right"),
           disabled: !canEdit,
           onClick: () => triggerInsertColumn("right", colIdx),
         },
         {
-          label: "Rename Column…",
+          label: tStr("caelcsv.menu.rename_col", "Rename Column…"),
           disabled: !canRename,
           onClick: () => openRenameColumnModal(colIdx),
         },
         {
-          label: "Delete Column",
+          label: tStr("caelcsv.menu.delete_col", "Delete Column"),
           disabled: !canDel,
           onClick: () => triggerDeleteColumn(colIdx),
         },
@@ -1715,44 +1966,44 @@
     CaelUI.openMenuPopover({
       kind: `cell_${viewRow}_${colIdx}`,
       anchorId,
-      ariaLabel: "Cell actions menu",
+      ariaLabel: tStr("caelcsv.a11y.cell_actions_menu", "Cell actions menu"),
       focusFirst: true,
       items: [
         {
-          label: "Edit Cell",
+          label: tStr("caelcsv.menu.edit_cell", "Edit Cell"),
           shortcut: "F2",
           disabled: !canEdit,
           onClick: () => startCellEdit(viewRow, colIdx),
         },
         { type: "divider" },
         {
-          label: "Insert Row Above",
+          label: tStr("caelcsv.menu.insert_row_above", "Insert Row Above"),
           disabled: !canEdit,
           onClick: () => triggerInsertRow("above", viewRow),
         },
         {
-          label: "Insert Row Below",
+          label: tStr("caelcsv.menu.insert_row_below", "Insert Row Below"),
           disabled: !canEdit,
           onClick: () => triggerInsertRow("below", viewRow),
         },
         {
-          label: "Delete Row",
+          label: tStr("caelcsv.menu.delete_row", "Delete Row"),
           disabled: !canEdit,
           onClick: () => triggerDeleteRow(viewRow),
         },
         { type: "divider" },
         {
-          label: "Insert Column Left",
+          label: tStr("caelcsv.menu.insert_col_left", "Insert Column Left"),
           disabled: !canEdit,
           onClick: () => triggerInsertColumn("left", colIdx),
         },
         {
-          label: "Insert Column Right",
+          label: tStr("caelcsv.menu.insert_col_right", "Insert Column Right"),
           disabled: !canEdit,
           onClick: () => triggerInsertColumn("right", colIdx),
         },
         {
-          label: "Delete Column",
+          label: tStr("caelcsv.menu.delete_col", "Delete Column"),
           disabled: !canDelCol,
           onClick: () => triggerDeleteColumn(colIdx),
         },
@@ -1760,20 +2011,20 @@
         ...(isMultiCellSelection()
           ? [
               {
-                label: "Copy Range (TSV Safe)",
+                label: tStr("caelcsv.menu.copy_range_tsv_safe", "Copy Range (TSV Safe)"),
                 shortcut: "Ctrl+C",
                 onClick: () => triggerCopyRange(true, "tsv"),
               },
               {
-                label: "Copy Range (TSV Raw)",
+                label: tStr("caelcsv.menu.copy_range_tsv_raw", "Copy Range (TSV Raw)"),
                 onClick: () => triggerCopyRange(false, "tsv"),
               },
               {
-                label: "Copy Range (CSV Safe)",
+                label: tStr("caelcsv.menu.copy_range_csv_safe", "Copy Range (CSV Safe)"),
                 onClick: () => triggerCopyRange(true, "csv"),
               },
               {
-                label: "Clear Selected Cells",
+                label: tStr("caelcsv.menu.clear_selected_cells", "Clear Selected Cells"),
                 shortcut: "Delete",
                 disabled: !canEdit,
                 onClick: () => triggerClearRange(),
@@ -1781,7 +2032,7 @@
             ]
           : [
               {
-                label: "Copy Cell (Safe)",
+                label: tStr("caelcsv.menu.copy_cell_safe", "Copy Cell (Safe)"),
                 onClick: () => {
                   ipcSend("copy_cell", {
                     doc_version: state.docVersion,
@@ -1793,7 +2044,7 @@
                 },
               },
               {
-                label: "Copy Cell (Raw)",
+                label: tStr("caelcsv.menu.copy_cell_raw", "Copy Cell (Raw)"),
                 onClick: () => {
                   ipcSend("copy_cell", {
                     doc_version: state.docVersion,
@@ -1806,7 +2057,7 @@
               },
             ]),
         {
-          label: "Copy Row (CSV Safe)",
+          label: tStr("caelcsv.menu.copy_row_csv_safe", "Copy Row (CSV Safe)"),
           onClick: () => {
             ipcSend("copy_row", {
               doc_version: state.docVersion,
@@ -1835,9 +2086,18 @@
     }
     renderTableHeader();
     if (state.sortCol === null) {
-      CaelUI.announce(`Cleared sort on ${labelText}`);
+      CaelUI.announce(
+        tStr("caelcsv.table.sort_cleared", "Cleared sort on {column}", { column: labelText }),
+      );
     } else {
-      CaelUI.announce(`Sorted by ${labelText}, ${state.sortDesc ? "descending" : "ascending"}`);
+      CaelUI.announce(
+        tStr("caelcsv.table.sorted_announce", "Sorted by {column}, {direction}", {
+          column: labelText,
+          direction: state.sortDesc
+            ? tStr("caelcsv.table.sort_desc", "descending")
+            : tStr("caelcsv.table.sort_asc", "ascending"),
+        }),
+      );
     }
     runQuery();
   }
@@ -1917,7 +2177,10 @@
     const badge = el("inspector-formula-badge");
     if (!badge) return;
     if (isFormulaInjectionRisk(val)) {
-      badge.textContent = "⚠ Formula trigger (neutralized on Safe Copy/Export)";
+      badge.textContent = tStr(
+        "caelcsv.inspector.formula_badge",
+        "⚠ Formula trigger (neutralized on Safe Copy/Export)",
+      );
       badge.classList.remove("hidden");
     } else {
       badge.textContent = "";
@@ -1933,7 +2196,7 @@
     const btnRow = el("btn-copy-row-safe");
 
     if (!state.summary || state.selectedRow < 0 || state.selectedCol < 0) {
-      if (coordEl) coordEl.textContent = "No cell selected";
+      if (coordEl) coordEl.textContent = tStr("caelcsv.inspector.no_cell", "No cell selected");
       if (valEl) {
         valEl.value = "";
         valEl.readOnly = true;
@@ -1948,21 +2211,44 @@
 
     const rowEntry = state.cache.get(state.selectedRow);
     const headers = state.summary.display_headers || state.summary.headers || [];
-    const colName = String(headers[state.selectedCol] || `Column ${state.selectedCol + 1}`);
+    const colName = String(
+      headers[state.selectedCol] ||
+        tStr("caelcsv.table.column_n", "Column {index}", { index: state.selectedCol + 1 }),
+    );
     const rowNum = rowEntry ? rowEntry.num : state.selectedRow + 1;
     const cellVal =
       rowEntry && Array.isArray(rowEntry.cells)
         ? String(rowEntry.cells[state.selectedCol] ?? "")
         : "";
 
-    const bounds = getSelectionBounds();
-    let coordText = `Row ${formatNumber(rowNum)} · ${colName}`;
-    if (bounds && (bounds.r1 > bounds.r0 || bounds.c1 > bounds.c0)) {
-      const rSpan = bounds.r1 - bounds.r0 + 1;
-      const cSpan = bounds.c1 - bounds.c0 + 1;
-      coordText = `${formatNumber(rSpan)}×${formatNumber(cSpan)} cells · ${coordText}`;
+    if (coordEl) {
+      coordEl.textContent = "";
+      const coordSpan = document.createElement("span");
+      appendTemplateWithNodes(
+        coordSpan,
+        tStr("caelcsv.inspector.coord", "Row {row} · {column}"),
+        {
+          row: formatNumber(rowNum),
+          column: createLtrBdi(colName),
+        },
+      );
+      const bounds = getSelectionBounds();
+      if (bounds && (bounds.r1 > bounds.r0 || bounds.c1 > bounds.c0)) {
+        const rSpan = bounds.r1 - bounds.r0 + 1;
+        const cSpan = bounds.c1 - bounds.c0 + 1;
+        appendTemplateWithNodes(
+          coordEl,
+          tStr("caelcsv.inspector.coord_range", "{rows}×{cols} cells · {coord}"),
+          {
+            rows: formatNumber(rSpan),
+            cols: formatNumber(cSpan),
+            coord: coordSpan,
+          },
+        );
+      } else {
+        coordEl.appendChild(coordSpan);
+      }
     }
-    if (coordEl) coordEl.textContent = coordText;
     state.inspectorOriginalVal = cellVal;
     if (valEl) {
       valEl.value = cellVal;
@@ -2070,7 +2356,13 @@
       : "csv-cell-editor";
     editor.value = typeof initialChar === "string" ? initialChar : rawVal;
     editor.spellcheck = false;
-    editor.setAttribute("aria-label", `Editing row ${entry.num}, column ${colIdx + 1}`);
+    editor.setAttribute(
+      "aria-label",
+      tStr("caelcsv.a11y.editing_cell", "Editing row {row}, column {col}", {
+        row: formatNumber(entry.num),
+        col: formatNumber(colIdx + 1),
+      }),
+    );
 
     state.editingCell = {
       viewRow,
@@ -2154,7 +2446,9 @@
 
     if (utf8ByteLength(nextValue) > MAX_CELL_EDIT_BYTES) {
       if (tdEl && tdEl.isConnected) tdEl.textContent = originalValue;
-      CaelUI.showToast("Cell value exceeds maximum editable size (200 KB).");
+      CaelUI.showToast(
+        tStr("caelcsv.toast.cell_size_limit", "Cell value exceeds maximum editable size (200 KB)."),
+      );
       focusCell(viewRow, col, false);
       return;
     }
@@ -2204,8 +2498,8 @@
       const emptyTd = document.createElement("td");
       emptyTd.colSpan = totalCols;
       emptyTd.textContent = state.filterText
-        ? "No rows match the current filter."
-        : "This file contains no data rows.";
+        ? tStr("caelcsv.table.empty_filter", "No rows match the current filter.")
+        : tStr("caelcsv.table.empty_file", "This file contains no data rows.");
       emptyTr.appendChild(emptyTd);
       frag.appendChild(emptyTr);
       tbody.textContent = "";
@@ -2351,7 +2645,7 @@
     if (!profile || !Array.isArray(profile.columns) || profile.columns.length === 0) {
       const p = document.createElement("p");
       p.className = "prefs-desc";
-      p.textContent = "No columns to profile.";
+      p.textContent = tStr("caelcsv.profile.empty", "No columns to profile.");
       body.appendChild(p);
       return;
     }
@@ -2359,7 +2653,14 @@
     if (profile.profile_truncated) {
       const note = document.createElement("div");
       note.className = "profile-note";
-      note.textContent = `Showing first ${profile.columns.length} of ${profile.col_count} columns.`;
+      note.textContent = tStr(
+        "caelcsv.profile.truncated",
+        "Showing first {shown} of {total} columns.",
+        {
+          shown: formatNumber(profile.columns.length),
+          total: formatNumber(profile.col_count),
+        },
+      );
       body.appendChild(note);
     }
 
@@ -2380,14 +2681,20 @@
       const head = document.createElement("div");
       head.className = "profile-col-head";
 
-      const name = document.createElement("span");
-      name.className = "profile-col-name";
-      name.textContent = col.name || `Column ${col.index + 1}`;
-      name.title = name.textContent;
+      const rawColName =
+        col.name || tStr("caelcsv.table.column_n", "Column {index}", { index: col.index + 1 });
+      const name = col.name
+        ? createLtrBdi(rawColName, "profile-col-name")
+        : document.createElement("span");
+      if (!col.name) {
+        name.className = "profile-col-name";
+        name.textContent = rawColName;
+      }
+      name.title = rawColName;
 
       const badge = document.createElement("span");
       badge.className = "profile-type-badge";
-      badge.textContent = String(col.inferred_type || "Empty");
+      badge.textContent = profileTypeLabel(col.inferred_type);
 
       head.appendChild(name);
       head.appendChild(badge);
@@ -2396,25 +2703,33 @@
       const grid = document.createElement("div");
       grid.className = "profile-stats-grid";
       const distinctText = col.is_capped
-        ? `${formatNumber(col.distinct_count)}+ (cap)`
+        ? tStr("caelcsv.profile.distinct_capped", "{count}+ (cap)", {
+            count: formatNumber(col.distinct_count),
+          })
         : formatNumber(col.distinct_count);
       const stats = [
-        ["Non-empty", formatNumber(col.non_empty)],
-        ["Empty", formatNumber(col.null_count)],
-        ["Distinct", distinctText],
+        [tStr("caelcsv.profile.stat_non_empty", "Non-empty"), formatNumber(col.non_empty)],
+        [tStr("caelcsv.profile.stat_empty", "Empty"), formatNumber(col.null_count)],
+        [tStr("caelcsv.profile.stat_distinct", "Distinct"), distinctText],
       ];
       if (col.min !== null && col.min !== undefined) {
-        stats.push(["Min", String(col.min)]);
-        stats.push(["Max", String(col.max)]);
-        stats.push(["Mean", Number(col.mean).toFixed(2)]);
+        stats.push([tStr("caelcsv.profile.stat_min", "Min"), formatNumber(col.min), true]);
+        stats.push([tStr("caelcsv.profile.stat_max", "Max"), formatNumber(col.max), true]);
+        stats.push([
+          tStr("caelcsv.profile.stat_mean", "Mean"),
+          formatNumber(col.mean, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+          true,
+        ]);
       }
-      stats.forEach(([label, val]) => {
+      stats.forEach(([label, val, isolateLtr]) => {
         const div = document.createElement("div");
         const k = document.createElement("span");
         k.textContent = `${label}: `;
-        const v = document.createElement("span");
-        v.className = "profile-stat-val";
-        v.textContent = val;
+        const v = isolateLtr ? createLtrBdi(val, "profile-stat-val") : document.createElement("span");
+        if (!isolateLtr) {
+          v.className = "profile-stat-val";
+          v.textContent = val;
+        }
         div.appendChild(k);
         div.appendChild(v);
         grid.appendChild(div);
@@ -2427,9 +2742,14 @@
         col.top_values.forEach((tv) => {
           const li = document.createElement("li");
           li.className = "profile-top-item";
-          const valSpan = document.createElement("span");
-          valSpan.className = "profile-top-val";
-          valSpan.textContent = tv.value === "" ? "(empty)" : tv.value;
+          const valSpan =
+            tv.value === ""
+              ? document.createElement("span")
+              : createLtrBdi(tv.value, "profile-top-val");
+          if (tv.value === "") {
+            valSpan.className = "profile-top-val";
+            valSpan.textContent = tStr("caelcsv.profile.top_empty", "(empty)");
+          }
           valSpan.title = valSpan.textContent;
           const cntSpan = document.createElement("span");
           cntSpan.className = "profile-top-cnt";
@@ -2459,7 +2779,7 @@
       state.profileId += 1;
       const body = el("profile-body");
       if (body) {
-        body.textContent = "Computing column profiles…";
+        body.textContent = tStr("caelcsv.profile.computing", "Computing column profiles…");
       }
       ipcSend("request_profile", {
         doc_version: state.docVersion,
@@ -2482,13 +2802,14 @@
   }
 
   function copyToClipboard(text, toastMsg) {
+    const okMsg = toastMsg || tStr("caelcsv.toast.copied", "Copied.");
     if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
       navigator.clipboard.writeText(text).then(
-        () => CaelUI.showToast(toastMsg || "Copied."),
-        () => fallbackCopy(text, toastMsg),
+        () => CaelUI.showToast(okMsg),
+        () => fallbackCopy(text, okMsg),
       );
     } else {
-      fallbackCopy(text, toastMsg);
+      fallbackCopy(text, okMsg);
     }
   }
 
@@ -2501,173 +2822,364 @@
     ta.select();
     try {
       document.execCommand("copy");
-      CaelUI.showToast(toastMsg || "Copied.");
+      CaelUI.showToast(toastMsg || tStr("caelcsv.toast.copied", "Copied."));
     } catch (_err) {
-      CaelUI.showToast("Copy failed.");
+      CaelUI.showToast(tStr("caelcsv.toast.copy_failed", "Copy failed."));
     }
     ta.remove();
   }
 
-  function openPreferences() {
-    const themeOptionsHtml = state.themes
-      .map((t) => {
-        const sel = t.id === state.config.colorTheme ? " selected" : "";
-        return `<option value="${CaelUI.escapeHtml(t.id)}"${sel}>${CaelUI.escapeHtml(t.name)}</option>`;
-      })
-      .join("");
+  function openPreferences(activeTab, preserveFocus) {
+    const i18nPayload =
+      (I18n && typeof I18n.getPayload === "function" ? I18n.getPayload() : null) || BOOT.i18n || {};
+
+    const makeHeading = (text) => {
+      const h = document.createElement("h3");
+      h.className = "prefs-section-title";
+      h.textContent = text;
+      return h;
+    };
+
+    const makeCheckboxRow = (id, checked, labelText, onChange) => {
+      const lbl = document.createElement("label");
+      lbl.className = "pop-check";
+      const cb = document.createElement("input");
+      cb.id = id;
+      cb.type = "checkbox";
+      cb.checked = Boolean(checked);
+      cb.addEventListener("change", onChange);
+      const span = document.createElement("span");
+      span.textContent = labelText;
+      lbl.appendChild(cb);
+      lbl.appendChild(span);
+      return lbl;
+    };
 
     CaelUI.openPrefsModal({
-      title: "Preferences",
+      title: tStr("common.prefs.title", "Preferences"),
+      activeTab: typeof activeTab === "string" ? activeTab : undefined,
+      preserveFocus: typeof preserveFocus === "boolean" ? preserveFocus : false,
       categories: [
         {
           id: "appearance",
-          label: "Appearance",
-          html: `
-            <h3 class="prefs-section-title">Theme &amp; Contrast</h3>
-            <div class="prefs-row">
-              <div class="prefs-row-label">Theme mode</div>
-              <div class="seg-group three" role="group" aria-label="Theme mode">
-                <button class="seg-btn${state.config.themeMode === "system" ? " active cael-active" : ""}" data-pref-mode="system" type="button">System</button>
-                <button class="seg-btn${state.config.themeMode === "light" ? " active cael-active" : ""}" data-pref-mode="light" type="button">Light</button>
-                <button class="seg-btn${state.config.themeMode === "dark" ? " active cael-active" : ""}" data-pref-mode="dark" type="button">Dark</button>
-              </div>
-            </div>
-            <div class="prefs-row">
-              <label class="prefs-row-label" for="pref-color-theme">Color theme</label>
-              <select class="pop-select" id="pref-color-theme">${themeOptionsHtml}</select>
-            </div>
-            <div class="prefs-row">
-              <label class="pop-check"><input id="pref-boost-contrast" type="checkbox"${state.config.boostContrast ? " checked" : ""}><span>Boost UI contrast (WCAG 2.1 AA)</span></label>
-              <label class="pop-check"><input id="pref-backdrop-blur" type="checkbox"${state.config.backdropBlur ? " checked" : ""}><span>Modal backdrop blur</span></label>
-              <label class="pop-check"><input id="pref-titlebar-color" type="checkbox"${state.config.matchTitlebarColor ? " checked" : ""}><span>Match window titlebar to theme</span></label>
-            </div>
-            <div class="prefs-row">
-              <div class="prefs-row-label">Table font scale</div>
-              <div class="prefs-actions-row">
-                <button class="about-btn" id="pref-zoom-out" type="button">−</button>
-                <span id="pref-zoom-val" class="sb-mono">${CaelUI.escapeHtml(String(state.config.zoomPercent || 100))}%</span>
-                <button class="about-btn" id="pref-zoom-in" type="button">+</button>
-                <button class="about-btn" id="pref-zoom-reset" type="button">Reset</button>
-              </div>
-            </div>
-          `,
-          onMount: (panel, ctx) => {
-            panel.querySelectorAll("[data-pref-mode]").forEach((btn) => {
+          label: tStr("caelcsv.prefs.appearance", "Appearance"),
+          render: (panel, ctx) => {
+            panel.textContent = "";
+            panel.appendChild(
+              makeHeading(tStr("caelcsv.prefs.theme_contrast", "Theme & Contrast")),
+            );
+
+            const modeRow = document.createElement("div");
+            modeRow.className = "prefs-row";
+            const modeLabel = document.createElement("div");
+            modeLabel.className = "prefs-row-label";
+            modeLabel.textContent = tStr("caelcsv.prefs.theme_mode", "Theme Mode");
+            const seg = document.createElement("div");
+            seg.className = "seg-group three";
+            seg.setAttribute("role", "group");
+            seg.setAttribute("aria-label", tStr("caelcsv.prefs.theme_mode", "Theme Mode"));
+            ["system", "light", "dark"].forEach((mode) => {
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = "seg-btn";
+              if (state.config.themeMode === mode) {
+                btn.classList.add("active", "cael-active");
+              }
+              btn.setAttribute("data-pref-mode", mode);
+              btn.textContent = themeModeLabel(mode);
               btn.addEventListener("click", () => {
-                const mode = btn.getAttribute("data-pref-mode");
                 state.config.themeMode = mode;
                 ipcSend("set_config", { key: "themeMode", value: mode });
                 ctx.rerender();
               });
+              seg.appendChild(btn);
             });
-            panel.querySelector("#pref-color-theme")?.addEventListener("change", (e) => {
+            modeRow.appendChild(modeLabel);
+            modeRow.appendChild(seg);
+            panel.appendChild(modeRow);
+
+            const themeRow = document.createElement("div");
+            themeRow.className = "prefs-row";
+            const themeLabel = document.createElement("label");
+            themeLabel.className = "prefs-row-label";
+            themeLabel.setAttribute("for", "pref-color-theme");
+            themeLabel.textContent = tStr("caelcsv.prefs.color_theme", "Color Theme");
+            const themeSel = document.createElement("select");
+            themeSel.className = "pop-select";
+            themeSel.id = "pref-color-theme";
+            CaelUI.orderThemes(state.themes).forEach((theme) => {
+              const opt = document.createElement("option");
+              opt.value = theme.id;
+              const label = CaelUI.themeDisplayName(theme);
+              opt.textContent = theme.is_user
+                ? tStr("caelcsv.prefs.theme_custom_suffix", "{name} (Custom)", { name: label })
+                : label;
+              themeSel.appendChild(opt);
+            });
+            themeSel.value = state.config.colorTheme || "default";
+            themeSel.addEventListener("change", (e) => {
               const val = e.target.value;
               state.config.colorTheme = val;
               ipcSend("set_config", { key: "colorTheme", value: val });
             });
-            panel.querySelector("#pref-boost-contrast")?.addEventListener("change", (e) => {
-              state.config.boostContrast = e.target.checked;
-              ipcSend("set_config", { key: "boostContrast", value: e.target.checked });
+            themeRow.appendChild(themeLabel);
+            themeRow.appendChild(themeSel);
+            panel.appendChild(themeRow);
+
+            const checksRow = document.createElement("div");
+            checksRow.className = "prefs-row";
+            checksRow.appendChild(
+              makeCheckboxRow(
+                "pref-boost-contrast",
+                state.config.boostContrast,
+                tStr("caelcsv.prefs.boost_contrast", "Boost UI contrast (WCAG 2.1 AA)"),
+                (e) => {
+                  state.config.boostContrast = e.target.checked;
+                  ipcSend("set_config", { key: "boostContrast", value: e.target.checked });
+                },
+              ),
+            );
+            checksRow.appendChild(
+              makeCheckboxRow(
+                "pref-backdrop-blur",
+                state.config.backdropBlur,
+                tStr("caelcsv.prefs.backdrop_blur", "Modal backdrop blur"),
+                (e) => {
+                  state.config.backdropBlur = e.target.checked;
+                  ipcSend("set_config", { key: "backdropBlur", value: e.target.checked });
+                },
+              ),
+            );
+            checksRow.appendChild(
+              makeCheckboxRow(
+                "pref-titlebar-color",
+                state.config.matchTitlebarColor,
+                tStr("caelcsv.prefs.match_titlebar", "Match window titlebar to theme"),
+                (e) => {
+                  state.config.matchTitlebarColor = e.target.checked;
+                  ipcSend("set_config", { key: "matchTitlebarColor", value: e.target.checked });
+                },
+              ),
+            );
+            panel.appendChild(checksRow);
+
+            const zoomRow = document.createElement("div");
+            zoomRow.className = "prefs-row";
+            const zoomLabel = document.createElement("div");
+            zoomLabel.className = "prefs-row-label";
+            zoomLabel.textContent = tStr("caelcsv.prefs.table_font_scale", "Table font scale");
+            const zoomActions = document.createElement("div");
+            zoomActions.className = "prefs-actions-row";
+
+            const zoomOutBtn = document.createElement("button");
+            zoomOutBtn.className = "about-btn";
+            zoomOutBtn.id = "pref-zoom-out";
+            zoomOutBtn.type = "button";
+            zoomOutBtn.textContent = "−";
+
+            const zoomVal = document.createElement("span");
+            zoomVal.id = "pref-zoom-val";
+            zoomVal.className = "sb-mono";
+            zoomVal.textContent = formatPercent(getZoomPercent() / 100, {
+              maximumFractionDigits: 0,
             });
-            panel.querySelector("#pref-backdrop-blur")?.addEventListener("change", (e) => {
-              state.config.backdropBlur = e.target.checked;
-              ipcSend("set_config", { key: "backdropBlur", value: e.target.checked });
-            });
-            panel.querySelector("#pref-titlebar-color")?.addEventListener("change", (e) => {
-              state.config.matchTitlebarColor = e.target.checked;
-              ipcSend("set_config", { key: "matchTitlebarColor", value: e.target.checked });
-            });
+
+            const zoomInBtn = document.createElement("button");
+            zoomInBtn.className = "about-btn";
+            zoomInBtn.id = "pref-zoom-in";
+            zoomInBtn.type = "button";
+            zoomInBtn.textContent = "+";
+
+            const zoomResetBtn = document.createElement("button");
+            zoomResetBtn.className = "about-btn";
+            zoomResetBtn.id = "pref-zoom-reset";
+            zoomResetBtn.type = "button";
+            zoomResetBtn.textContent = tStr("caelcsv.prefs.reset", "Reset");
+
             const setZoom = (next) => {
               setZoomPercent(next);
-              const lbl = panel.querySelector("#pref-zoom-val");
-              if (lbl) lbl.textContent = `${getZoomPercent()}%`;
+              zoomVal.textContent = formatPercent(getZoomPercent() / 100, {
+                maximumFractionDigits: 0,
+              });
             };
-            panel.querySelector("#pref-zoom-out")?.addEventListener("click", () => {
-              setZoom(getZoomPercent() - 10);
-            });
-            panel.querySelector("#pref-zoom-in")?.addEventListener("click", () => {
-              setZoom(getZoomPercent() + 10);
-            });
-            panel.querySelector("#pref-zoom-reset")?.addEventListener("click", () => {
-              setZoom(100);
-            });
+            zoomOutBtn.addEventListener("click", () => setZoom(getZoomPercent() - 10));
+            zoomInBtn.addEventListener("click", () => setZoom(getZoomPercent() + 10));
+            zoomResetBtn.addEventListener("click", () => setZoom(100));
+
+            zoomActions.appendChild(zoomOutBtn);
+            zoomActions.appendChild(zoomVal);
+            zoomActions.appendChild(zoomInBtn);
+            zoomActions.appendChild(zoomResetBtn);
+            zoomRow.appendChild(zoomLabel);
+            zoomRow.appendChild(zoomActions);
+            panel.appendChild(zoomRow);
           },
         },
+        CaelUI.buildLanguagePrefsCategory({
+          configLanguage: i18nPayload.config_language,
+          activeLocale: i18nPayload.active_locale,
+          systemLocale: i18nPayload.system_locale,
+          availableLocales: i18nPayload.available_locales,
+          localesDirDisplay: i18nPayload.locales_dir_display,
+          sharedLocalesDirDisplay: i18nPayload.shared_locales_dir_display,
+          loadWarnings: i18nPayload.load_warnings,
+          onChange: (language) => ipcSend("set_language", { language }),
+          onReload: () => ipcSend("reload_locales"),
+          onOpenFolder: () => ipcSend("open_locales_folder"),
+          onExportTemplate: () => ipcSend("export_locale_template", { mode: "english" }),
+          onExportCurrent: () => ipcSend("export_locale_template", { mode: "current" }),
+        }),
         {
           id: "behavior",
-          label: "Behavior",
-          html: `
-            <h3 class="prefs-section-title">CSV Defaults</h3>
-            <div class="prefs-row">
-              <label class="pop-check"><input id="pref-header-default" type="checkbox"${state.config.hasHeaderDefault ? " checked" : ""}><span>Treat first row as column headers by default</span></label>
-              <label class="pop-check"><input id="pref-always-on-top" type="checkbox"${state.config.alwaysOnTop ? " checked" : ""}><span>Always on top (Ctrl+Shift+P)</span></label>
-            </div>
-            <div class="prefs-row">
-              <div class="prefs-desc">Open your configuration folder for custom themes or <code>custom.css</code>.</div>
-              <div class="prefs-actions-row">
-                <button class="about-btn" id="pref-open-cfg-dir" type="button">Open Config Folder</button>
-              </div>
-            </div>
-          `,
-          onMount: (panel) => {
-            panel.querySelector("#pref-header-default")?.addEventListener("change", (e) => {
-              state.config.hasHeaderDefault = e.target.checked;
-              ipcSend("set_config", { key: "hasHeaderDefault", value: e.target.checked });
-            });
-            panel.querySelector("#pref-always-on-top")?.addEventListener("change", (e) => {
-              state.config.alwaysOnTop = e.target.checked;
-              ipcSend("set_config", { key: "alwaysOnTop", value: e.target.checked });
-            });
-            panel.querySelector("#pref-open-cfg-dir")?.addEventListener("click", () => {
-              ipcSend("open_config_dir");
-            });
+          label: tStr("caelcsv.prefs.behavior", "Behavior"),
+          render: (panel) => {
+            panel.textContent = "";
+            panel.appendChild(makeHeading(tStr("caelcsv.prefs.csv_defaults", "CSV Defaults")));
+
+            const checksRow = document.createElement("div");
+            checksRow.className = "prefs-row";
+            checksRow.appendChild(
+              makeCheckboxRow(
+                "pref-header-default",
+                state.config.hasHeaderDefault,
+                tStr(
+                  "caelcsv.prefs.header_default",
+                  "Treat first row as column headers by default",
+                ),
+                (e) => {
+                  state.config.hasHeaderDefault = e.target.checked;
+                  ipcSend("set_config", { key: "hasHeaderDefault", value: e.target.checked });
+                },
+              ),
+            );
+            checksRow.appendChild(
+              makeCheckboxRow(
+                "pref-always-on-top",
+                state.config.alwaysOnTop,
+                tStr("caelcsv.prefs.always_on_top", "Always on top (Ctrl+Shift+P)"),
+                (e) => {
+                  state.config.alwaysOnTop = e.target.checked;
+                  ipcSend("set_config", { key: "alwaysOnTop", value: e.target.checked });
+                },
+              ),
+            );
+            panel.appendChild(checksRow);
+
+            const cfgRow = document.createElement("div");
+            cfgRow.className = "prefs-row";
+            const cfgDesc = document.createElement("div");
+            cfgDesc.className = "prefs-desc";
+            appendWithCodeTokens(
+              cfgDesc,
+              tStr(
+                "caelcsv.prefs.open_config_desc",
+                "Open your configuration folder for custom themes or custom.css.",
+              ),
+              ["custom.css"],
+            );
+            const cfgActions = document.createElement("div");
+            cfgActions.className = "prefs-actions-row";
+            const cfgBtn = document.createElement("button");
+            cfgBtn.className = "about-btn";
+            cfgBtn.id = "pref-open-cfg-dir";
+            cfgBtn.type = "button";
+            cfgBtn.textContent = tStr("caelcsv.prefs.open_config_folder", "Open Config Folder");
+            cfgBtn.addEventListener("click", () => ipcSend("open_config_dir"));
+            cfgActions.appendChild(cfgBtn);
+            cfgRow.appendChild(cfgDesc);
+            cfgRow.appendChild(cfgActions);
+            panel.appendChild(cfgRow);
           },
         },
         {
           id: "performance",
-          label: "Performance",
-          html: `
-            <h3 class="prefs-section-title">Runtime</h3>
-            <div class="prefs-row">
-              <label class="pop-check"><input id="pref-show-ram" type="checkbox"${state.config.showMemoryMetrics ? " checked" : ""}><span>Show RAM usage in status bar (opt-in)</span></label>
-              <label class="pop-check"><input id="pref-gpu-accel" type="checkbox"${state.config.gpuAcceleration ? " checked" : ""}><span>Enable GPU acceleration (applies on restart)</span></label>
-            </div>
-          `,
-          onMount: (panel) => {
-            panel.querySelector("#pref-show-ram")?.addEventListener("change", (e) => {
-              state.config.showMemoryMetrics = e.target.checked;
-              ipcSend("set_config", { key: "showMemoryMetrics", value: e.target.checked });
-            });
-            panel.querySelector("#pref-gpu-accel")?.addEventListener("change", (e) => {
-              state.config.gpuAcceleration = e.target.checked;
-              ipcSend("set_config", { key: "gpuAcceleration", value: e.target.checked });
-            });
+          label: tStr("caelcsv.prefs.performance", "Performance"),
+          render: (panel) => {
+            panel.textContent = "";
+            panel.appendChild(makeHeading(tStr("caelcsv.prefs.runtime", "Runtime")));
+
+            const checksRow = document.createElement("div");
+            checksRow.className = "prefs-row";
+            checksRow.appendChild(
+              makeCheckboxRow(
+                "pref-show-ram",
+                state.config.showMemoryMetrics,
+                tStr("caelcsv.prefs.show_ram", "Show RAM usage in status bar (opt-in)"),
+                (e) => {
+                  state.config.showMemoryMetrics = e.target.checked;
+                  ipcSend("set_config", { key: "showMemoryMetrics", value: e.target.checked });
+                },
+              ),
+            );
+            checksRow.appendChild(
+              makeCheckboxRow(
+                "pref-gpu-accel",
+                state.config.gpuAcceleration,
+                tStr("caelcsv.prefs.gpu_accel", "Enable GPU acceleration (applies on restart)"),
+                (e) => {
+                  state.config.gpuAcceleration = e.target.checked;
+                  ipcSend("set_config", { key: "gpuAcceleration", value: e.target.checked });
+                },
+              ),
+            );
+            panel.appendChild(checksRow);
           },
         },
         {
           id: "desktop",
-          label: "Desktop",
-          html: `
-            <h3 class="prefs-section-title">File Associations</h3>
-            <div class="prefs-row">
-              <div class="prefs-desc">Register CaelCSV for <code>.csv</code> and <code>.tsv</code> files (per-user).</div>
-              <div class="prefs-actions-row">
-                <button class="about-btn about-btn-primary" id="pref-reg-assoc" type="button">${state.isRegistered ? "Re-register" : "Register"} Associations</button>
-                <button class="about-btn" id="pref-unreg-assoc" type="button">Unregister</button>
-                <button class="about-btn" id="pref-default-apps" type="button">Default Apps Settings</button>
-              </div>
-            </div>
-          `,
-          onMount: (panel) => {
-            panel.querySelector("#pref-reg-assoc")?.addEventListener("click", () => {
-              ipcSend("register_assoc", { register: true });
-            });
-            panel.querySelector("#pref-unreg-assoc")?.addEventListener("click", () => {
-              ipcSend("register_assoc", { register: false });
-            });
-            panel.querySelector("#pref-default-apps")?.addEventListener("click", () => {
-              ipcSend("open_default_apps");
-            });
+          label: tStr("caelcsv.prefs.desktop", "Desktop"),
+          render: (panel) => {
+            panel.textContent = "";
+            panel.appendChild(
+              makeHeading(tStr("caelcsv.prefs.file_associations", "File Associations")),
+            );
+
+            const assocRow = document.createElement("div");
+            assocRow.className = "prefs-row";
+            const assocDesc = document.createElement("div");
+            assocDesc.className = "prefs-desc";
+            appendWithCodeTokens(
+              assocDesc,
+              tStr(
+                "caelcsv.prefs.assoc_desc",
+                "Register CaelCSV for .csv and .tsv files (per-user).",
+              ),
+              [".csv", ".tsv"],
+            );
+            const actions = document.createElement("div");
+            actions.className = "prefs-actions-row";
+
+            const regBtn = document.createElement("button");
+            regBtn.className = "about-btn about-btn-primary";
+            regBtn.id = "pref-reg-assoc";
+            regBtn.type = "button";
+            regBtn.textContent = state.isRegistered
+              ? tStr("caelcsv.prefs.reregister_assoc", "Re-register Associations")
+              : tStr("caelcsv.prefs.register_assoc", "Register Associations");
+            regBtn.addEventListener("click", () => ipcSend("register_assoc", { register: true }));
+
+            const unregBtn = document.createElement("button");
+            unregBtn.className = "about-btn";
+            unregBtn.id = "pref-unreg-assoc";
+            unregBtn.type = "button";
+            unregBtn.textContent = tStr("caelcsv.prefs.unregister_assoc", "Unregister");
+            unregBtn.addEventListener("click", () =>
+              ipcSend("register_assoc", { register: false }),
+            );
+
+            const defaultsBtn = document.createElement("button");
+            defaultsBtn.className = "about-btn";
+            defaultsBtn.id = "pref-default-apps";
+            defaultsBtn.type = "button";
+            defaultsBtn.textContent = tStr("caelcsv.prefs.default_apps", "Default Apps Settings");
+            defaultsBtn.addEventListener("click", () => ipcSend("open_default_apps"));
+
+            actions.appendChild(regBtn);
+            actions.appendChild(unregBtn);
+            actions.appendChild(defaultsBtn);
+            assocRow.appendChild(assocDesc);
+            assocRow.appendChild(actions);
+            panel.appendChild(assocRow);
           },
         },
       ],
@@ -2678,9 +3190,11 @@
     CaelUI.openAboutModal({
       name: BOOT.appName || "CaelCSV",
       version: BOOT.version || "0.1.0",
-      description:
+      description: tStr(
+        "caelcsv.app.description",
         BOOT.description ||
-        "Fast, offline CSV, TSV & delimited-table viewer, filterable grid, column profiler, and formula-safe exporter.",
+          "Fast, offline CSV, TSV & delimited-table viewer, filterable grid, column profiler, and formula-safe exporter.",
+      ),
       repoUrl: BOOT.repoUrl || "",
       licenseUrl: BOOT.licenseUrl || "",
       iconUrl: BOOT.iconUrl || "/icon-128.png",
@@ -2694,18 +3208,27 @@
   }
 
   function openPalette() {
+    const cmdBadge = tStr("common.palette.badge_cmd", "Cmd");
+    const themeBadge = tStr("caelcsv.palette.badge_theme", "Theme");
+    const subEdit = tStr("caelcsv.palette.sub_edit", "Edit");
+    const subLayout = tStr("caelcsv.palette.sub_layout", "Layout");
+    const subAnalyzer = tStr("caelcsv.palette.sub_analyzer", "Analyzer");
+    const subSafeExport = tStr("caelcsv.palette.sub_safe_export", "Safe export");
+    const subCurrentFile = tStr("caelcsv.palette.sub_current_file", "Current file");
+    const subHistory = tStr("caelcsv.palette.sub_history", "History");
+
     const commands = [
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "New Empty CSV",
+        badge: cmdBadge,
+        title: tStr("caelcsv.menu.new_empty_csv", "New Empty CSV"),
         sub: "Ctrl+N",
         run: () => triggerNewUntitled(),
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "Open CSV / TSV File…",
+        badge: cmdBadge,
+        title: tStr("caelcsv.menu.open_csv_tsv", "Open CSV / TSV File…"),
         sub: "Ctrl+O",
         run: () => {
           commitActiveEdit("none");
@@ -2714,107 +3237,110 @@
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "Save",
+        badge: cmdBadge,
+        title: tStr("caelcsv.menu.save", "Save"),
         sub: "Ctrl+S",
         run: () => triggerSave(false),
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "Save As…",
+        badge: cmdBadge,
+        title: tStr("caelcsv.menu.save_as", "Save As…"),
         sub: "Ctrl+Shift+S",
         run: () => triggerSave(true),
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "Undo",
+        badge: cmdBadge,
+        title: tStr("caelcsv.menu.undo", "Undo"),
         sub: "Ctrl+Z",
         run: () => triggerUndo(),
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "Redo",
+        badge: cmdBadge,
+        title: tStr("caelcsv.menu.redo", "Redo"),
         sub: "Ctrl+Y",
         run: () => triggerRedo(),
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "Insert Row Below",
-        sub: "Edit",
+        badge: cmdBadge,
+        title: tStr("caelcsv.menu.insert_row_below", "Insert Row Below"),
+        sub: subEdit,
         run: () => triggerInsertRow("below"),
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "Delete Selected Row",
-        sub: "Edit",
+        badge: cmdBadge,
+        title: tStr("caelcsv.palette.cmd_delete_selected_row", "Delete Selected Row"),
+        sub: subEdit,
         run: () => triggerDeleteRow(),
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "Insert Column Right",
-        sub: "Edit",
+        badge: cmdBadge,
+        title: tStr("caelcsv.menu.insert_col_right", "Insert Column Right"),
+        sub: subEdit,
         run: () => triggerInsertColumn("right"),
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "Rename Selected Column…",
-        sub: "Edit",
+        badge: cmdBadge,
+        title: tStr("caelcsv.palette.cmd_rename_selected_col", "Rename Selected Column…"),
+        sub: subEdit,
         run: () => openRenameColumnModal(),
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "Delete Selected Column",
-        sub: "Edit",
+        badge: cmdBadge,
+        title: tStr("caelcsv.palette.cmd_delete_selected_col", "Delete Selected Column"),
+        sub: subEdit,
         run: () => triggerDeleteColumn(),
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "Reload Current File",
+        badge: cmdBadge,
+        title: tStr("caelcsv.palette.cmd_reload_current", "Reload Current File"),
         sub: "Ctrl+R",
         run: () => triggerReload(),
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "Toggle Filter Bar",
+        badge: cmdBadge,
+        title: tStr("caelcsv.palette.cmd_toggle_filter", "Toggle Filter Bar"),
         sub: "Ctrl+F",
         run: () => toggleFilterBar(),
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "Find & Replace…",
+        badge: cmdBadge,
+        title: tStr("caelcsv.menu.find_replace", "Find & Replace…"),
         sub: "Ctrl+H",
         run: () => toggleReplaceBar(true),
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "Reset All Column Widths",
-        sub: "Layout",
+        badge: cmdBadge,
+        title: tStr("caelcsv.menu.reset_col_widths", "Reset All Column Widths"),
+        sub: subLayout,
         run: () => resetAllColumnWidths(),
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "Toggle Column Profile",
-        sub: "Analyzer",
+        badge: cmdBadge,
+        title: tStr("caelcsv.palette.cmd_toggle_profile", "Toggle Column Profile"),
+        sub: subAnalyzer,
         run: () => toggleProfilePanel(),
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "Export Filtered CSV (Formula-Safe)…",
-        sub: "Safe export",
+        badge: cmdBadge,
+        title: tStr(
+          "caelcsv.menu.export_filtered_csv_safe",
+          "Export Filtered CSV (Formula-Safe)…",
+        ),
+        sub: subSafeExport,
         run: () => {
           if (state.summary) {
             ipcSend("export_csv", {
@@ -2826,66 +3352,78 @@
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "Toggle Always on Top",
+        badge: cmdBadge,
+        title: tStr("caelcsv.palette.cmd_always_on_top", "Toggle Always on Top"),
         sub: "Ctrl+Shift+P",
         run: () => ipcSend("toggle_always_on_top"),
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "Cycle Theme Mode (System / Light / Dark)",
+        badge: cmdBadge,
+        title: tStr(
+          "caelcsv.palette.cmd_cycle_theme",
+          "Cycle Theme Mode (System / Light / Dark)",
+        ),
         sub: "Ctrl+Shift+T",
         run: () => ipcSend("cycle_theme_mode"),
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "Preferences…",
+        badge: cmdBadge,
+        title: tStr("caelcsv.menu.preferences", "Preferences…"),
         sub: "Ctrl+,",
         run: () => openPreferences(),
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "About CaelCSV",
+        badge: cmdBadge,
+        title: tStr("caelcsv.palette.cmd_about", "About CaelCSV"),
         sub: `v${BOOT.version || "0.1.0"}`,
         run: () => openAbout(),
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: BOOT.isWindows === false ? "Reveal File in File Manager" : "Reveal File in Explorer",
-        sub: "Current file",
+        badge: cmdBadge,
+        title:
+          BOOT.isWindows === false
+            ? tStr("caelcsv.palette.cmd_reveal_file_manager", "Reveal File in File Manager")
+            : tStr("caelcsv.palette.cmd_reveal_explorer", "Reveal File in Explorer"),
+        sub: subCurrentFile,
         run: () => revealCurrentFile(),
       },
       {
         mode: "commands",
-        badge: "Cmd",
-        title: "Clear Recent Files",
-        sub: "History",
+        badge: cmdBadge,
+        title: tStr("caelcsv.menu.clear_recent_files", "Clear Recent Files"),
+        sub: subHistory,
         run: () => ipcSend("clear_recent_files"),
       },
     ];
 
-    state.themes.forEach((t) => {
+    CaelUI.orderThemes(state.themes).forEach((theme) => {
+      const label = CaelUI.themeDisplayName(theme);
       commands.push({
         mode: "themes",
-        badge: "Theme",
-        title: t.name,
-        sub: t.id === state.config.colorTheme ? "Active" : "",
+        badge: themeBadge,
+        title: theme.is_user
+          ? tStr("caelcsv.prefs.theme_custom_suffix", "{name} (Custom)", { name: label })
+          : label,
+        sub:
+          theme.id === state.config.colorTheme
+            ? tStr("caelcsv.palette.theme_active", "Active")
+            : "",
         run: () => {
-          state.config.colorTheme = t.id;
-          ipcSend("set_config", { key: "colorTheme", value: t.id });
+          state.config.colorTheme = theme.id;
+          ipcSend("set_config", { key: "colorTheme", value: theme.id });
         },
       });
     });
 
     CaelUI.openCommandPalette({
-      placeholder: "Type a command or @theme…",
+      placeholder: tStr("caelcsv.palette.placeholder", "Type a command or @theme…"),
       hints: [
-        { prefix: ">", label: "commands" },
-        { prefix: "@", label: "themes" },
+        { prefix: ">", label: tStr("common.palette.hint_commands", "commands") },
+        { prefix: "@", label: tStr("common.palette.hint_themes", "themes") },
       ],
       getItems: () => commands,
     });
@@ -2896,10 +3434,22 @@
     switch (name) {
       case "load_started": {
         hideDiagnosticBanner();
-        setBusy(true, `Indexing ${p.display_name || "file"}…`);
+        state.busyKind = "indexing";
+        state.busyName = p.display_name || "";
+        state.busyLabel = "";
+        setBusy(
+          true,
+          tStr("caelcsv.progress.indexing", "Indexing {name}…", {
+            name: state.busyName || tStr("caelcsv.progress.file_fallback", "file"),
+          }),
+        );
         break;
       }
       case "busy": {
+        if (p.busy) {
+          state.busyKind = "custom";
+          state.busyLabel = p.label || "";
+        }
         setBusy(Boolean(p.busy), p.label);
         if (!p.busy) {
           state.inFlightStart = -1;
@@ -2939,6 +3489,7 @@
         state.pendingFocusCell = null;
         state.profileLoadedForDoc = -1;
         state.profileStale = false;
+        state.lastProfile = null;
 
         el("empty-state")?.classList.add("hidden");
         el("table-shell")?.classList.remove("hidden");
@@ -3017,7 +3568,10 @@
         }
         if (p.formula_toast) {
           CaelUI.showToast(
-            "Warning: cell starts with a formula trigger (neutralized on Safe Copy/Export).",
+            tStr(
+              "caelcsv.toast.formula_warning_edit",
+              "Warning: cell starts with a formula trigger (neutralized on Safe Copy/Export).",
+            ),
           );
         }
         renderToolbar();
@@ -3104,7 +3658,12 @@
         const preserve = Boolean(p.preserve_scroll);
         if (preserve) {
           if (p.row_hidden_by_filter) {
-            CaelUI.announce("Edited row no longer matches active filter.");
+            CaelUI.announce(
+              tStr(
+                "caelcsv.announce.row_hidden_by_filter",
+                "Edited row no longer matches active filter.",
+              ),
+            );
             state.selectedRow =
               state.totalView > 0
                 ? Math.min(Math.max(0, state.selectedRow), state.totalView - 1)
@@ -3178,11 +3737,12 @@
           return;
         }
         state.profileLoadedForDoc = state.docVersion;
+        state.lastProfile = p.profile;
         renderProfile(p.profile);
         break;
       }
       case "clipboard_write": {
-        copyToClipboard(String(p.text ?? ""), p.toast || "Copied.");
+        copyToClipboard(String(p.text ?? ""), p.toast || tStr("caelcsv.toast.copied", "Copied."));
         break;
       }
       case "config_changed": {
@@ -3208,13 +3768,75 @@
       }
       case "memory_metrics": {
         if (state.config.showMemoryMetrics) {
-          state.lastMetricsText = `RAM ${formatBytes(p.total_bytes || 0)}`;
+          state.lastRamBytes = Number(p.total_bytes || 0);
+          state.lastMetricsText = tStr("caelcsv.status.ram_metrics", "RAM {size}", {
+            size: formatBytes(state.lastRamBytes),
+          });
           const ramEl = el("sb-metrics");
           if (ramEl) {
             ramEl.textContent = state.lastMetricsText;
           } else {
             updateStatusBar();
           }
+        }
+        break;
+      }
+      case "i18n_updated": {
+        if (!p.i18n || typeof p.i18n !== "object") break;
+        BOOT.i18n = p.i18n;
+        if (I18n && typeof I18n.init === "function") {
+          I18n.init(p.i18n);
+        }
+        if (I18n && typeof I18n.applyDom === "function") {
+          I18n.applyDom(document);
+        }
+        if (p.i18n.active_locale) {
+          document.documentElement.lang = String(p.i18n.active_locale);
+        }
+        if (p.i18n.dir) {
+          document.documentElement.dir = p.i18n.dir === "rtl" ? "rtl" : "ltr";
+        }
+        if (state.config.showMemoryMetrics && state.lastRamBytes !== null) {
+          state.lastMetricsText = tStr("caelcsv.status.ram_metrics", "RAM {size}", {
+            size: formatBytes(state.lastRamBytes),
+          });
+        }
+        refreshProgressLabel();
+        renderToolbar();
+        renderRecentFiles();
+        renderConflictBanner();
+        if (state.summary) {
+          populateFilterColumns();
+          renderTableHeader();
+          renderVisibleRows();
+        } else {
+          const caption = el("table-caption");
+          if (caption) {
+            caption.textContent = tStr("caelcsv.a11y.table_caption_default", "CSV Table");
+          }
+        }
+        if (state.profileOpen) {
+          if (state.lastProfile && state.profileLoadedForDoc === state.docVersion) {
+            renderProfile(state.lastProfile);
+          } else {
+            const profileBody = el("profile-body");
+            if (profileBody) {
+              profileBody.textContent = tStr(
+                "caelcsv.profile.computing",
+                "Computing column profiles…",
+              );
+            }
+          }
+        }
+        updateCellInspector();
+        updateStatusBar();
+        const prefsModal = el("prefs-modal");
+        if (prefsModal && !prefsModal.classList.contains("hidden")) {
+          const activeTabBtn = prefsModal.querySelector(
+            ".prefs-nav-btn[aria-current='page'], .prefs-nav-btn.active",
+          );
+          const activeTab = activeTabBtn?.getAttribute("data-prefs-tab") || "language";
+          openPreferences(activeTab, true);
         }
         break;
       }
@@ -3230,7 +3852,7 @@
         CaelUI.openAppDialog({
           id: 0,
           level: p.level || "info",
-          title: p.title || "Notice",
+          title: p.title || tStr("common.dialog.notice_title", "Notice"),
           message: p.message || "",
           detail: p.detail || "",
         });
@@ -3242,14 +3864,24 @@
         }
         if (p.found && typeof p.view_row === "number" && typeof p.col === "number") {
           focusCell(p.view_row, p.col, true, false);
+          const matchVars = {
+            row: formatNumber(p.view_row + 1),
+            col: formatNumber(p.col + 1),
+          };
           CaelUI.announce(
-            `Match at row ${p.view_row + 1}, column ${p.col + 1}${p.wrapped ? " (wrapped)" : ""}`,
+            p.wrapped
+              ? tStr(
+                  "caelcsv.announce.match_found_wrapped",
+                  "Match at row {row}, column {col} (wrapped)",
+                  matchVars,
+                )
+              : tStr("caelcsv.announce.match_found", "Match at row {row}, column {col}", matchVars),
           );
           if (p.wrapped) {
-            CaelUI.showToast("Wrapped around to match.");
+            CaelUI.showToast(tStr("caelcsv.toast.wrapped_match", "Wrapped around to match."));
           }
         } else {
-          CaelUI.showToast("No matching cells found.");
+          CaelUI.showToast(tStr("caelcsv.toast.no_matching_cells", "No matching cells found."));
         }
         break;
       }
@@ -3321,7 +3953,9 @@
       if (!raw) return;
       e.preventDefault();
       if (utf8ByteLength(raw) > MAX_PASTE_IPC_BYTES) {
-        CaelUI.showToast("Clipboard paste is too large (max ~900 KB).");
+        CaelUI.showToast(
+          tStr("caelcsv.toast.paste_size_limit", "Clipboard paste is too large (max ~900 KB)."),
+        );
         return;
       }
       const b = getSelectionBounds() || { r0: state.selectedRow, c0: state.selectedCol };
@@ -3614,7 +4248,7 @@
     CaelUI.openAppDialog({
       id: 0,
       level: "error",
-      title: "Unable to Open File",
+      title: tStr("caelcsv.dialog.unable_open_title", "Unable to Open File"),
       message: String(BOOT.initialError),
     });
   }
