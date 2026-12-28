@@ -4,6 +4,12 @@
 
 Open `.csv` and `.tsv` files directly from your file manager with responsive virtualized table rendering, lazy inline editing, numeric-aware sorting and filtering, column profiling, and formula-safe copy/export—without Electron or Node.js runtime overhead.
 
+## Screenshots
+
+| Light Mode | Dark Mode |
+| --- | --- |
+| ![CaelCSV Light](docs/screenshots/light.png) | ![CaelCSV Dark](docs/screenshots/dark.png) |
+
 ## Highlights
 
 - **Single Portable Binary:** Pure Rust backend built on `cael-kit` (`cael-core`, `cael-shell`, `cael-ui`) using WebView2 on Windows and WebKitGTK 4.1 on Linux.
@@ -11,7 +17,7 @@ Open `.csv` and `.tsv` files directly from your file manager with responsive vir
 - **Streaming Byte-Offset Indexer & Lazy Editing:** Opens 500,000+ row datasets smoothly in automatic read-only fast mode (`Vec<u64>` logical row offsets, background sorting/filtering with monotonic `query_id` cancellation, capped column profiling). Files `<= 25 MB` and `<= 50,000` rows (without lossy parse recovery) materialize lazily on first edit—or from scratch via **New Empty CSV** (`Ctrl+N`)—with zero overhead when viewing.
 - **Spreadsheet-Lite Editing:** Inline grid cell editing (`Enter`/`F2`/double-click; automatic multiline `<textarea>` when a cell contains newlines), editable cell inspector, drag-to-resize / auto-fit columns with numeric right-alignment, multi-cell range selection & TSV/CSV copy/paste, Find & Replace (`Ctrl+H`) with column scoping, row/column insert/delete/rename, bounded delta-based Undo/Redo (`Ctrl+Z`/`Ctrl+Y`, 200 entries / 16 MiB), coherent filter/sort/profile updates, dirty indicators (`●`), unsaved-changes confirmations, and non-destructive external-change conflict banners.
 - **Hostile-Input Hardened:** Gracefully recovers from ragged rows, multiline quoted fields, doubled quotes, CRLF/BOM encodings, invalid UTF-8 sequences, formula injection payloads, and Unicode BiDi spoofing.
-- **Accessible & Themeable Chrome:** Built on the CaelApps 12-theme pack (WCAG 2.1 AA contrast), semantic `role="grid"` table with roving `tabIndex` and `aria-sort` headers, keyboard-first navigation, Command Palette (`Ctrl+K`), opt-in RAM metrics, and Windows Forced Colors support.
+- **Accessible & Themeable Chrome:** Built on the CaelApps 12-theme pack (WCAG 2.1 AA contrast) with hardened dual-directory drop-in `themes/*.css` support (**Open Themes Folder**, **Export Current Theme…**, **Reload Themes**), offline bundled **Atkinson Hyperlegible Next** & **Atkinson Hyperlegible Mono** variable fonts (SIL OFL 1.1) plus drop-in `fonts/`, locale-aware alphabetical **Preferences** categories & Language/Theme/Font pickers (`Intl.Collator`), semantic `role="grid"` table with roving `tabIndex` and `aria-sort` headers, keyboard-first navigation, Command Palette (`Ctrl+K`), opt-in RAM metrics, and Windows Forced Colors support.
 - **Built-In Localization & RTL Support:** Powered by `cael-kit` with 47 embedded locales (40 full base locales + 7 sparse regional deltas, excluding `ru` and `he`), RTL chrome mirroring (`ar`, `fa`), OS locale auto-detection, live language switching without restarting, and drop-in user translation catalogs.
 
 ## Security Model
@@ -26,7 +32,17 @@ CaelCSV treats every opened CSV/TSV file as untrusted input:
 
 ## Installation & Usage
 
-Prebuilt binaries (`caelcsv-windows-x64.exe`, `caelcsv-linux-x64.tar.gz`, `.deb`, `.rpm`) will be available from [GitHub Releases](https://github.com/cael-apps/caelcsv/releases).
+### Windows (`x64` / `ARM64`)
+
+Download `caelcsv-windows-x64.exe` (or `caelcsv-windows-arm64.exe`) from [GitHub Releases](https://github.com/cael-apps/caelcsv/releases), optionally rename to `caelcsv.exe`, and launch it directly.
+
+### Linux (`x64` / `ARM64`)
+
+Download packages or portable archives from [GitHub Releases](https://github.com/cael-apps/caelcsv/releases):
+
+- **Debian / Ubuntu (`.deb`):** `sudo apt install ./caelcsv-linux-x64.deb` (or `arm64`)
+- **Fedora / RHEL / openSUSE (`.rpm`):** `sudo dnf install ./caelcsv-linux-x64.rpm` (or `arm64`)
+- **Portable archive (`.tar.gz`):** Ensure GTK 3, WebKitGTK 4.1, and Fontconfig are installed (`sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0 fontconfig`), extract `caelcsv-linux-x64.tar.gz` (or `caelcsv-linux-arm64.tar.gz`), and run `caelcsv`.
 
 ### Winget (Windows, planned)
 
@@ -55,7 +71,7 @@ CaelCSV embeds **47 built-in locales** (**40 full base locales + 7 sparse region
 - **Africa:** `sw`, `af`, `am`, `ha`, `yo`
 - **Asia:** `ja`, `ko`, `zh-CN`, `zh-TW`, `hi`, `id`, `vi`, `th`
 
-Open **Preferences → Language** (`Ctrl+,`) to switch languages live without restarting (or leave **System Default** active to follow your OS locale), inspect any catalog load warnings, reload drop-in files, open your locales folder, or export a JSON template (`caelcsv-en-US.json` or the active locale).
+Open **Preferences → Language** (`Ctrl+,`; **Preferences** sidebar categories and Language/Color Theme/Font pickers are sorted alphabetically for the active locale via `Intl.Collator`) to switch languages live without restarting (or leave **System Default** active to follow your OS locale), inspect any catalog load warnings, reload drop-in files, open your locales folder, or export a JSON template (`caelcsv-en-US.json` or the active locale).
 
 Place custom `<tag>.json` catalogs (named by canonical BCP 47 tag, e.g. `fr.json`) in either drop-in folder:
 
@@ -119,6 +135,15 @@ cargo test
 cargo build --release
 ```
 
+### Linux Build
+
+```bash
+cd /path/to/caelcsv
+sudo apt update && sudo apt install -y libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev pkg-config fontconfig
+cargo test
+cargo build --release
+```
+
 ### Keeping `target/` Tidy
 
 Run `python scripts/tidy_builds.py` after the last commit of a ticket or task to keep only the newest 4 dev builds and incremental caches and the newest 1 release build per package (`--look` previews, `--test` runs the self-tests). Do not run it while a build is active on Linux.
@@ -132,7 +157,7 @@ This program will not transfer any information to other networked systems unless
 
 ## Code Signing Policy
 
-Official release binaries will be built via GitHub Actions from [https://github.com/cael-apps/caelcsv](https://github.com/cael-apps/caelcsv) with SLSA build-provenance attestations.
+Official release binaries are built exclusively via GitHub Actions from [https://github.com/cael-apps/caelcsv](https://github.com/cael-apps/caelcsv) with SLSA build-provenance attestations.
 
 ### Team Roles
 - **Committers and Reviewers:** Repository administrators of `cael-apps/caelcsv` (`@vrabant`). All external pull requests are reviewed by a maintainer before merging.
