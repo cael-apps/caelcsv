@@ -589,10 +589,19 @@ def assert_47_locale_selector(
     globe_count = page.locator(f"{lang_tab_selector} svg").count()
     assert globe_count == 1, f"expected globe SVG icon on Language tab ({lang_tab_selector}), got {globe_count}"
 
-    values = page.eval_on_selector_all(
-        f"{select_selector} option",
-        "els => els.map(e => e.value)",
+    result = page.evaluate(
+        """(sel) => {
+            const locale = document.documentElement.lang || 'en-US';
+            const opts = [...document.querySelectorAll(sel + ' option')];
+            const values = opts.map(e => e.value);
+            const labels = opts.slice(1).map(e => (e.textContent || '').trim());
+            const collator = new Intl.Collator(locale, { sensitivity: 'base', numeric: true });
+            const sorted = labels.slice().sort((a, b) => collator.compare(a, b));
+            return { locale, values, labels, sorted };
+        }""",
+        select_selector,
     )
+    values = result["values"]
     assert values[0] == "system", f"first option must be 'system', got {values[:3]}"
     locale_vals = values[1:]
     assert len(locale_vals) == 47, f"expected 47 locales after 'system', got {len(locale_vals)}: {locale_vals}"
@@ -601,6 +610,10 @@ def assert_47_locale_selector(
     missing = set(CANONICAL_47_LOCALES) - set(locale_vals)
     extra = set(locale_vals) - set(CANONICAL_47_LOCALES)
     assert not missing and not extra, f"locale roster mismatch: missing={sorted(missing)}, extra={sorted(extra)}"
+    assert result["labels"] == result["sorted"], (
+        f"Language selector options not sorted for {result['locale']}: "
+        f"got={result['labels'][:10]}, expected={result['sorted'][:10]}"
+    )
 
 
 def assert_prefs_categories_sorted(

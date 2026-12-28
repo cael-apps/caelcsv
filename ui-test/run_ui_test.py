@@ -114,6 +114,8 @@ def run_suite(shell_dir: Path) -> int:
             page.select_option("#pref-language-select", "ar")
             sess.wait_js(page, "() => document.documentElement.lang === 'ar' && document.documentElement.dir === 'rtl'")
             assert page.evaluate("() => document.activeElement && document.activeElement.id === 'pref-language-select'")
+            conf.assert_prefs_categories_sorted(page)
+            conf.assert_47_locale_selector(page)
             conf.assert_rtl_chrome_and_ltr_isolates(
                 page,
                 ltr_selectors=["#table-region", "#data-table", "#inspector-value"],
@@ -121,6 +123,8 @@ def run_suite(shell_dir: Path) -> int:
             )
             page.select_option("#pref-language-select", "fa")
             sess.wait_js(page, "() => document.documentElement.lang === 'fa' && document.documentElement.dir === 'rtl'")
+            conf.assert_prefs_categories_sorted(page)
+            conf.assert_47_locale_selector(page)
             conf.assert_rtl_chrome_and_ltr_isolates(
                 page,
                 ltr_selectors=["#table-region", "#data-table", "#inspector-value"],
@@ -133,6 +137,8 @@ def run_suite(shell_dir: Path) -> int:
 
             conf.assert_cldr_plurals(page, "caelcsv.count.rows", switch_locale)
             switch_locale("de-CH")
+            conf.assert_prefs_categories_sorted(page)
+            conf.assert_47_locale_selector(page)
             conf.assert_de_ch_zero_eszett(page, all_locales["de-CH"]["strings"])
             switch_locale("en-GB")
             assert page.evaluate("() => window.CaelI18n.t('caelcsv.prefs.color_theme')") == "Colour Theme"
@@ -155,10 +161,10 @@ def run_suite(shell_dir: Path) -> int:
             page.keyboard.press("Escape")
             sess.wait_js(page, "() => document.getElementById('prefs-modal').classList.contains('hidden')")
 
-            sess.step("About modal (v0.2.1) and Command Palette focus trap")
+            sess.step("About modal (v0.2.2) and Command Palette focus trap")
             page.click("#btn-menu-about")
             sess.wait_js(page, "() => !document.getElementById('about-modal').classList.contains('hidden')")
-            assert "0.2.1" in page.locator("#about-modal").inner_text()
+            assert "0.2.2" in page.locator("#about-modal").inner_text()
             page.keyboard.press("Escape")
             sess.wait_js(page, "() => document.getElementById('about-modal').classList.contains('hidden')")
 

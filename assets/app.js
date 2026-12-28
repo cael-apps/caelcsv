@@ -3327,7 +3327,7 @@
   function openAbout() {
     CaelUI.openAboutModal({
       name: BOOT.appName || "CaelCSV",
-      version: BOOT.version || "0.2.1",
+      version: BOOT.version || "0.2.2",
       description: tStr(
         "caelcsv.app.description",
         BOOT.description ||
@@ -3516,7 +3516,7 @@
         mode: "commands",
         badge: cmdBadge,
         title: tStr("caelcsv.palette.cmd_about", "About CaelCSV"),
-        sub: `v${BOOT.version || "0.2.1"}`,
+        sub: `v${BOOT.version || "0.2.2"}`,
         run: () => openAbout(),
       },
       {
