@@ -18,7 +18,7 @@ Open `.csv` and `.tsv` files directly from your file manager with responsive vir
 - **Spreadsheet-Lite Editing:** Inline grid cell editing (`Enter`/`F2`/double-click; automatic multiline `<textarea>` when a cell contains newlines), editable cell inspector, drag-to-resize / auto-fit columns with numeric right-alignment, multi-cell range selection & TSV/CSV copy/paste, Find & Replace (`Ctrl+H`) with column scoping, row/column insert/delete/rename, bounded delta-based Undo/Redo (`Ctrl+Z`/`Ctrl+Y`, 200 entries / 16 MiB), coherent filter/sort/profile updates, dirty indicators (`●`), unsaved-changes confirmations, and non-destructive external-change conflict banners.
 - **Hostile-Input Hardened:** Gracefully recovers from ragged rows, multiline quoted fields, doubled quotes, CRLF/BOM encodings, invalid UTF-8 sequences, formula injection payloads, and Unicode BiDi spoofing.
 - **Accessible & Themeable Chrome:** Built on the CaelApps 12-theme pack (WCAG 2.1 AA contrast) with hardened dual-directory drop-in `themes/*.css` support (**Open Themes Folder**, **Export Current Theme…**, **Reload Themes**), offline bundled **Atkinson Hyperlegible Next** & **Atkinson Hyperlegible Mono** variable fonts (SIL OFL 1.1) plus drop-in `fonts/`, locale-aware alphabetical **Preferences** categories & Language/Theme/Font pickers (`Intl.Collator`), semantic `role="grid"` table with roving `tabIndex` and `aria-sort` headers, keyboard-first navigation, Command Palette (`Ctrl+K`), opt-in RAM metrics, and Windows Forced Colors support.
-- **Built-In Localization & RTL Support:** Powered by `cael-kit` with 47 embedded locales (40 full base locales + 7 sparse regional deltas, excluding `ru` and `he`), RTL chrome mirroring (`ar`, `fa`), OS locale auto-detection, live language switching without restarting, and drop-in user translation catalogs.
+- **Built-In Localization & RTL Support:** Powered by `cael-kit` with 66 embedded locales (59 full base locales + 7 sparse regional deltas, excluding `ru` and `he`), RTL chrome mirroring (`ar`, `fa`, `ur`), OS locale auto-detection, live language switching without restarting, and drop-in user translation catalogs.
 
 ## Security Model
 
@@ -63,13 +63,13 @@ caelcsv [OPTIONS] [FILE]
 
 ### Localization
 
-CaelCSV embeds **47 built-in locales** (**40 full base locales + 7 sparse regional deltas**, explicitly excluding `ru` and `he`), keeping the CSV grid and raw cell inspector LTR even under RTL (`ar`, `fa`):
+CaelCSV embeds **66 built-in locales** (**59 full base locales + 7 sparse regional deltas**, explicitly excluding `ru` and `he`), keeping the CSV grid and raw cell inspector LTR even under RTL (`ar`, `fa`, `ur`):
 
 - **Americas & English:** `en-US` (base), `en-GB` (delta → `en-US`), `en-CA` (delta → `en-US`), `en-AU` (delta → `en-GB`), `es-ES`, `es-419` (delta → `es-ES`), `fr-FR`, `fr-CA` (delta → `fr-FR`), `de-DE`, `de-CH` (delta → `de-DE`), `pt-BR`, `pt-PT` (delta → `pt-BR`), `ht`
-- **Europe:** `uk`, `pl`, `nl`, `it`, `fi`, `sv`, `nb`, `da`, `cs`, `tr`, `el`, `hu`, `ro`, `ca`, `sk`, `bg`, `hr`, `lt`, `et`
-- **Middle East (RTL):** `ar`, `fa`
+- **Europe:** `uk`, `pl`, `nl`, `it`, `fi`, `sv`, `nb`, `da`, `cs`, `tr`, `el`, `hu`, `ro`, `ca`, `sk`, `bg`, `hr`, `sr`, `sl`, `lt`, `lv`, `et`, `sq`, `is`, `eu`, `gl`
+- **Middle East & Caucasus (RTL noted):** `ar` (RTL), `fa` (RTL), `ka`, `az`
 - **Africa:** `sw`, `af`, `am`, `ha`, `yo`
-- **Asia:** `ja`, `ko`, `zh-CN`, `zh-TW`, `hi`, `id`, `vi`, `th`
+- **Asia (RTL noted):** `ja`, `ko`, `zh-CN`, `zh-TW`, `hi`, `bn`, `ur` (RTL), `ta`, `te`, `mr`, `gu`, `pa`, `kk`, `id`, `ms`, `fil`, `vi`, `th`
 
 Open **Preferences → Language** (`Ctrl+,`; **Preferences** sidebar categories and Language/Color Theme/Font pickers are sorted alphabetically for the active locale via `Intl.Collator`) to switch languages live without restarting (or leave **System Default** active to follow your OS locale), inspect any catalog load warnings, reload drop-in files, open your locales folder, or export a JSON template (`caelcsv-en-US.json` or the active locale).
 

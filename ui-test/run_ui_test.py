@@ -103,19 +103,19 @@ def run_suite(shell_dir: Path) -> int:
             prof_en = page.locator("#profile-body").inner_text()
             assert "12,345" in prof_en or "98,765" in prof_en, prof_en
 
-            sess.step("Preferences: alphabetical sort, globe icon, 47 locales, RTL/LTR grid isolation, plurals, themes, fonts")
+            sess.step("Preferences: alphabetical sort, globe icon, 66 locales, RTL/LTR grid isolation, plurals, themes, fonts")
             page.keyboard.press("Control+,")
             sess.wait_js(page, "() => !document.getElementById('prefs-modal').classList.contains('hidden')")
             conf.assert_prefs_categories_sorted(page)
             page.click('[data-prefs-tab="language"]')
             sess.wait_js(page, "() => Boolean(document.getElementById('pref-language-select'))")
-            conf.assert_47_locale_selector(page)
+            conf.assert_66_locale_selector(page)
             page.locator("#pref-language-select").focus()
             page.select_option("#pref-language-select", "ar")
             sess.wait_js(page, "() => document.documentElement.lang === 'ar' && document.documentElement.dir === 'rtl'")
             assert page.evaluate("() => document.activeElement && document.activeElement.id === 'pref-language-select'")
             conf.assert_prefs_categories_sorted(page)
-            conf.assert_47_locale_selector(page)
+            conf.assert_66_locale_selector(page)
             conf.assert_rtl_chrome_and_ltr_isolates(
                 page,
                 ltr_selectors=["#table-region", "#data-table", "#inspector-value"],
@@ -124,11 +124,20 @@ def run_suite(shell_dir: Path) -> int:
             page.select_option("#pref-language-select", "fa")
             sess.wait_js(page, "() => document.documentElement.lang === 'fa' && document.documentElement.dir === 'rtl'")
             conf.assert_prefs_categories_sorted(page)
-            conf.assert_47_locale_selector(page)
+            conf.assert_66_locale_selector(page)
             conf.assert_rtl_chrome_and_ltr_isolates(
                 page,
                 ltr_selectors=["#table-region", "#data-table", "#inspector-value"],
                 expected_lang="fa",
+            )
+            page.select_option("#pref-language-select", "ur")
+            sess.wait_js(page, "() => document.documentElement.lang === 'ur' && document.documentElement.dir === 'rtl'")
+            conf.assert_prefs_categories_sorted(page)
+            conf.assert_66_locale_selector(page)
+            conf.assert_rtl_chrome_and_ltr_isolates(
+                page,
+                ltr_selectors=["#table-region", "#data-table", "#inspector-value"],
+                expected_lang="ur",
             )
 
             def switch_locale(code: str) -> None:
@@ -138,7 +147,7 @@ def run_suite(shell_dir: Path) -> int:
             conf.assert_cldr_plurals(page, "caelcsv.count.rows", switch_locale)
             switch_locale("de-CH")
             conf.assert_prefs_categories_sorted(page)
-            conf.assert_47_locale_selector(page)
+            conf.assert_66_locale_selector(page)
             conf.assert_de_ch_zero_eszett(page, all_locales["de-CH"]["strings"])
             switch_locale("en-GB")
             assert page.evaluate("() => window.CaelI18n.t('caelcsv.prefs.color_theme')") == "Colour Theme"
@@ -161,10 +170,10 @@ def run_suite(shell_dir: Path) -> int:
             page.keyboard.press("Escape")
             sess.wait_js(page, "() => document.getElementById('prefs-modal').classList.contains('hidden')")
 
-            sess.step("About modal (v0.2.2) and Command Palette focus trap")
+            sess.step("About modal (v0.3.0) and Command Palette focus trap")
             page.click("#btn-menu-about")
             sess.wait_js(page, "() => !document.getElementById('about-modal').classList.contains('hidden')")
-            assert "0.2.2" in page.locator("#about-modal").inner_text()
+            assert "0.3.0" in page.locator("#about-modal").inner_text()
             page.keyboard.press("Escape")
             sess.wait_js(page, "() => document.getElementById('about-modal').classList.contains('hidden')")
 

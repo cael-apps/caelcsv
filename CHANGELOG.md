@@ -7,11 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **66-Locale Baseline (`cael-kit v0.7.0`):** Expanded built-in localization from 47 to **66 embedded locales** (**59 full base catalogs + 7 sparse regional deltas**, excluding `ru` and `he`), adding `bn`, `ur` (RTL), `fil`, `ms`, `ta`, `te`, `mr`, `gu`, `pa`, `sr`, `sl`, `lv`, `sq`, `ka`, `az`, `kk`, `is`, `eu`, and `gl`. Bumped app version to `0.3.0` and updated `cael-core`, `cael-shell`, and `cael-ui` to `cael-kit v0.7.0` (including updated CLDR plural rules, `tl` → `fil` alias, and 128 drop-in file cap).
+
 ### Fixed
 - **Preferences Language Selector Sorting (`cael-kit v0.6.2`):** Bumped `cael-core`, `cael-shell`, and `cael-ui` to `cael-kit v0.6.2` so `#pref-language-select` options are sorted alphabetically after `System default` via `Intl.Collator`.
 
 ### Changed
-- **UI Conformance Suite:** Updated `scripts/ci/cael_ui_conformance.py` and `ui-test/run_ui_test.py` to assert alphabetical Preferences category and language option ordering across `ar`, `fa`, and `de-CH` live switches.
+- **UI Conformance Suite:** Updated `scripts/ci/check_locales.py`, `scripts/ci/cael_ui_conformance.py`, and `ui-test/run_ui_test.py` for 66 locales, `ur` RTL mirroring, and alphabetical Preferences category and language option ordering across `ar`, `fa`, `ur`, and `de-CH` live switches.
 
 ## [0.2.1] - 2026-12-27
 

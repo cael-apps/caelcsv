@@ -4,7 +4,7 @@
 Checks every ``*.json`` catalog in each supplied directory against the
 canonical CaelApps localization contract (``guidelines/localization.md``):
 
-  - File size <= 512 KiB and directory count <= 64 ``*.json`` files
+  - File size <= 512 KiB and directory count <= 128 ``*.json`` files
   - Valid UTF-8 (no BOM), valid JSON, no duplicate keys, no symlinks
   - Canonical schema: only top-level ``_meta`` and ``strings`` objects
   - ``_meta`` fields (``code``, ``name``, ``nativeName``, ``dir``, ``fallback``)
@@ -46,7 +46,7 @@ from typing import Any
 
 DEFAULT_LOCALE = "en-US"
 MAX_DROPIN_BYTES = 512 * 1024
-MAX_DIR_FILES = 64
+MAX_DIR_FILES = 128
 MAX_CATALOG_KEYS = 5_000
 MAX_KEY_LEN = 128
 MAX_VALUE_LEN = 4_096
@@ -74,7 +74,7 @@ CLDR_REQUIRED_PLURALS: dict[str, frozenset[str]] = {
         lang: frozenset({"other"})
         for lang in (
             "ja", "ko", "zh", "vi", "th", "id", "ms", "my", "km", "lo",
-            "ka", "az", "kk", "uz", "ky", "yo", "ig", "su", "jv", "dz", "bo",
+            "uz", "ky", "yo", "ig", "su", "jv", "dz", "bo",
         )
     },
     # 6-form
@@ -932,6 +932,43 @@ def run_self_test() -> None:
         (d / "en-GB.json").mkdir()
         res = check_locales_dir(d)
         assert any("non-regular file entries are not allowed" in e for e in res.errors), res.errors
+
+    # 15. 66-locale baseline plural rules (ur RTL, sl 4-form, lv 3-form, sr 3-form, ka/az/kk 2-form)
+    assert cldr_required_plurals("sl") == frozenset({"one", "two", "few", "other"})
+    assert cldr_required_plurals("lv") == frozenset({"zero", "one", "other"})
+    assert cldr_required_plurals("sr") == frozenset({"one", "few", "other"})
+    assert cldr_required_plurals("ms") == frozenset({"other"})
+    for lang in ("bn", "ur", "fil", "ta", "te", "mr", "gu", "pa", "sq", "ka", "az", "kk", "is", "eu", "gl"):
+        assert cldr_required_plurals(lang) == frozenset({"one", "other"}), lang
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        _write_json(d / "en-US.json", _make_en_us())
+        _write_json(
+            d / "sl.json",
+            {
+                "_meta": {"code": "sl", "name": "Slovenian", "nativeName": "Slovenščina", "dir": "ltr", "fallback": "en-US"},
+                "strings": {
+                    "common.greeting": "Pozdravljen, {name}! {{literal}}",
+                    "common.limit": "Mora biti < 10 ms",
+                    "common.items": {"one": "{count} element", "other": "{count} elementov"},
+                },
+            },
+        )
+        _write_json(
+            d / "ka.json",
+            {
+                "_meta": {"code": "ka", "name": "Georgian", "nativeName": "ქართული", "dir": "ltr", "fallback": "en-US"},
+                "strings": {
+                    "common.greeting": "გამარჯობა, {name}! {{literal}}",
+                    "common.limit": "< 10 მწმ",
+                    "common.items": {"other": "{count} ელემენტი"},
+                },
+            },
+        )
+        res = check_locales_dir(d)
+        joined = "\n".join(res.errors)
+        assert "missing required CLDR plural form(s) for sl: few, two" in joined, joined
+        assert "missing required CLDR plural form(s) for ka: one" in joined, joined
 
     print("check_locales.py self-test: PASS")
 

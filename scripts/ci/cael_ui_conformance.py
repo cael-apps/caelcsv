@@ -2,7 +2,7 @@
 """Shared Playwright UI standards conformance module for CaelApps.
 
 Provides:
-  - Canonical 47-locale, 12-theme, RTL, and sparse-delta constants
+  - Canonical 66-locale, 12-theme, RTL, and sparse-delta constants
   - Locale loading and BCP 47 fallback-chain merging (matching cael-i18n)
   - Raw translation key leak and BiDi override/isolate detectors
   - Hardened loopback static asset server (LocalAssetServer)
@@ -35,7 +35,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
-CANONICAL_47_LOCALES: tuple[str, ...] = (
+CANONICAL_66_LOCALES: tuple[str, ...] = (
     "en-US",
     "en-GB",
     "en-CA",
@@ -61,15 +61,26 @@ CANONICAL_47_LOCALES: tuple[str, ...] = (
     "cs",
     "sk",
     "hr",
+    "sr",
+    "sl",
     "ro",
     "lt",
+    "lv",
     "hu",
     "tr",
     "el",
     "bg",
     "et",
+    "sq",
+    "is",
+    "eu",
+    "gl",
+    "ka",
+    "az",
+    "kk",
     "ar",
     "fa",
+    "ur",
     "sw",
     "af",
     "am",
@@ -80,16 +91,25 @@ CANONICAL_47_LOCALES: tuple[str, ...] = (
     "zh-CN",
     "zh-TW",
     "hi",
+    "bn",
+    "ta",
+    "te",
+    "mr",
+    "gu",
+    "pa",
     "id",
+    "ms",
+    "fil",
     "vi",
     "th",
 )
+CANONICAL_LOCALES: tuple[str, ...] = CANONICAL_66_LOCALES
 
 SPARSE_DELTA_LOCALES: frozenset[str] = frozenset(
     {"en-GB", "en-CA", "en-AU", "es-419", "fr-CA", "de-CH", "pt-PT"}
 )
 
-RTL_LOCALES: frozenset[str] = frozenset({"ar", "fa"})
+RTL_LOCALES: frozenset[str] = frozenset({"ar", "fa", "ur"})
 
 EXCLUDED_LOCALES: frozenset[str] = frozenset({"ru", "he"})
 
@@ -581,7 +601,7 @@ def assert_no_bidi_override_leaks(page: Any) -> None:
         raise AssertionError(f"forbidden BiDi override/isolate control leaked into DOM: {bad[:5]!r}")
 
 
-def assert_47_locale_selector(
+def assert_66_locale_selector(
     page: Any,
     select_selector: str = "#pref-language-select",
     lang_tab_selector: str = '[data-prefs-tab="language"]',
@@ -604,16 +624,21 @@ def assert_47_locale_selector(
     values = result["values"]
     assert values[0] == "system", f"first option must be 'system', got {values[:3]}"
     locale_vals = values[1:]
-    assert len(locale_vals) == 47, f"expected 47 locales after 'system', got {len(locale_vals)}: {locale_vals}"
+    assert len(locale_vals) == len(CANONICAL_66_LOCALES), (
+        f"expected {len(CANONICAL_66_LOCALES)} locales after 'system', got {len(locale_vals)}: {locale_vals}"
+    )
     for excluded in EXCLUDED_LOCALES:
         assert excluded not in locale_vals, f"excluded locale {excluded!r} found in selector"
-    missing = set(CANONICAL_47_LOCALES) - set(locale_vals)
-    extra = set(locale_vals) - set(CANONICAL_47_LOCALES)
+    missing = set(CANONICAL_66_LOCALES) - set(locale_vals)
+    extra = set(locale_vals) - set(CANONICAL_66_LOCALES)
     assert not missing and not extra, f"locale roster mismatch: missing={sorted(missing)}, extra={sorted(extra)}"
     assert result["labels"] == result["sorted"], (
         f"Language selector options not sorted for {result['locale']}: "
         f"got={result['labels'][:10]}, expected={result['sorted'][:10]}"
     )
+
+
+assert_canonical_locale_selector = assert_66_locale_selector
 
 
 def assert_prefs_categories_sorted(
@@ -675,9 +700,13 @@ def assert_cldr_plurals(
         ("cs", [1, 2, 5, 1.5], 4),
         ("sk", [1, 2, 5, 1.5], 4),
         ("lt", [1, 2, 5, 1.5], 4),
+        ("sl", [1, 2, 3, 5], 4),
         ("hr", [1, 2, 5], 3),
+        ("sr", [1, 2, 5], 3),
         ("ro", [1, 2, 20], 3),
+        ("lv", [0, 1, 2], 3),
         ("ja", [3], 1),
+        ("ms", [3], 1),
     ]
     for code, counts, expected_distinct in cases:
         switch_locale_fn(code)
@@ -872,10 +901,12 @@ def assert_forced_colors_and_reduced_motion(page: Any) -> None:
 def run_self_test() -> None:
     class SelfTests(unittest.TestCase):
         def test_canonical_constants(self) -> None:
-            self.assertEqual(len(CANONICAL_47_LOCALES), 47)
-            self.assertEqual(CANONICAL_47_LOCALES[0], "en-US")
-            self.assertNotIn("ru", CANONICAL_47_LOCALES)
-            self.assertNotIn("he", CANONICAL_47_LOCALES)
+            self.assertEqual(len(CANONICAL_66_LOCALES), 66)
+            self.assertEqual(CANONICAL_66_LOCALES[0], "en-US")
+            self.assertEqual(len(set(CANONICAL_66_LOCALES)), 66)
+            self.assertIn("ur", RTL_LOCALES)
+            self.assertNotIn("ru", CANONICAL_66_LOCALES)
+            self.assertNotIn("he", CANONICAL_66_LOCALES)
             self.assertEqual(len(SPARSE_DELTA_LOCALES), 7)
             self.assertEqual(len(BUILTIN_12_THEMES), 12)
             self.assertEqual(BUILTIN_12_THEMES[0], "default")
