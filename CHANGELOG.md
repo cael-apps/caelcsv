@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-28
+
+### Changed
+- **Standardized External Link Confirmation Dialog (Option A, `cael-kit v0.8.0`):** Updated `cael-core`, `cael-shell`, and `cael-ui` to `cael-kit v0.8.0` so external links in the About dialog show the exact BiDi-stripped destination URL with **Open in Browser**, **Copy Link** (with confirmation toast), and **Cancel**, plus URL hover tooltips on About links. Bumped app version to `0.4.0`.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added
