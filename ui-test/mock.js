@@ -218,7 +218,7 @@
         case "check_updates": {
           emit("update_result", {
             status: "up_to_date",
-            message: "You are up to date (v0.5.0).",
+            message: "You are up to date (v0.6.0).",
             retry_after_secs: 30,
           });
           break;

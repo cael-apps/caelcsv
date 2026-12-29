@@ -1,0 +1,22 @@
+name: Sync cael-kit Dependency
+
+on:
+  repository_dispatch:
+    types: [cael-kit-release]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "cael-kit release tag (e.g. v0.10.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    uses: cael-apps/.github/.github/workflows/sync-cael-kit.yml@main
+    with:
+      tag: ${{ github.event.client_payload.tag || inputs.tag }}
+    secrets: inherit

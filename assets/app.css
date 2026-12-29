@@ -227,12 +227,6 @@
   font-weight: 600;
 }
 
-.tb-save-dirty {
-  color: var(--accent);
-  border-color: var(--accent);
-  font-weight: 600;
-}
-
 /* Lazy inline cell editor */
 .csv-table tbody td.cell-editing {
   padding: 0;

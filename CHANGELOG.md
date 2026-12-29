@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Standardized Toolbar Layout (`cael-kit v0.10.0`):** Updated `cael-core`, `cael-shell`, and `cael-ui` to `cael-kit v0.10.0` and switched to structured `standardActions` toolbar slots (`reload`, `sidebar`, `find`) with a centered `84px` `#btn-theme` button so right-side controls stay aligned when cycling theme modes. Bumped app version to `0.6.0`.
+- **Cleaner Toolbar Controls:** Removed the toolbar **Save** button (`Ctrl+S` and **File → Save** remain available) and made **Profile** and **Filter** icon-only with hover tooltips and accessible labels.
+- **Automated Dependency Sync:** Added `.github/workflows/sync-cael-kit.yml` reusable dispatch workflow for future `cael-kit` releases and updated `scripts/ci/cael_ui_conformance.py` and `ui-test/run_ui_test.py` with `assert_standard_toolbar`.
+
 ## [0.5.0] - 2026-12-28
 
 ### Added

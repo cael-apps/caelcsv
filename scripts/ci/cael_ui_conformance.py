@@ -893,6 +893,125 @@ def assert_forced_colors_and_reduced_motion(page: Any) -> None:
         page.emulate_media(forced_colors="none", reduced_motion="no-preference")
 
 
+def assert_standard_toolbar(
+    page: Any,
+    *,
+    expect_standard_actions: bool = True,
+    expect_secondary_ids: list[str] | tuple[str, ...] | None = None,
+    expect_zoom: bool = True,
+    expect_save_absent: bool = True,
+) -> None:
+    """Assert canonical CaelApps toolbar structure, icon-only standard actions, and stable theme button."""
+    info = page.evaluate(
+        """() => {
+            const tb = document.querySelector('#toolbar[role="toolbar"]');
+            if (!tb) return { ok: false, reason: 'missing #toolbar[role="toolbar"]' };
+            const groups = Array.from(tb.children).filter((el) => el.classList.contains('tb-group'));
+            if (groups.length !== 2) {
+                return { ok: false, reason: `expected 2 .tb-group children, got ${groups.length}` };
+            }
+            const [left, right] = groups;
+            const leftChildren = Array.from(left.children).map((el) => ({
+                id: el.id || '',
+                tag: el.tagName,
+                slot: el.dataset ? (el.dataset.caelSlot || '') : '',
+                isSep: el.classList.contains('tb-sep'),
+                hasSvg: Boolean(el.querySelector('svg')),
+                hasSpan: Boolean(el.querySelector('span')),
+                text: (el.innerText || '').trim(),
+                ariaLabel: (el.getAttribute('aria-label') || '').trim(),
+                title: (el.getAttribute('title') || '').trim(),
+            }));
+            const rightChildren = Array.from(right.children).map((el) => ({
+                id: el.id || '',
+                isZoom: el.classList.contains('zoom-group'),
+            }));
+            const themeBtn = document.getElementById('btn-theme');
+            const themeStyle = themeBtn ? getComputedStyle(themeBtn) : null;
+            const themeRect = themeBtn ? themeBtn.getBoundingClientRect() : null;
+            const zoomEl = right.querySelector('.zoom-group');
+            const zoomRight = zoomEl ? zoomEl.getBoundingClientRect().right : null;
+            return {
+                ok: true,
+                hasSave: Boolean(tb.querySelector('#btn-save')),
+                leftChildren,
+                rightChildren,
+                hasCommands: Boolean(left.querySelector('#btn-menu-commands')),
+                hasAbout: Boolean(left.querySelector('#btn-menu-about')),
+                hasTheme: Boolean(themeBtn),
+                themeJustify: themeStyle ? themeStyle.justifyContent : '',
+                themeWidth: themeRect ? themeRect.width : 0,
+                zoomRight,
+            };
+        }"""
+    )
+    assert info["ok"], info.get("reason", "toolbar check failed")
+    assert info["hasCommands"], "missing #btn-menu-commands in left toolbar group"
+    assert info["hasAbout"], "missing #btn-menu-about in left toolbar group"
+    if expect_save_absent:
+        assert not info["hasSave"], "unexpected #btn-save inside #toolbar"
+
+    left = info["leftChildren"]
+    if expect_standard_actions:
+        std_indices = []
+        for slot in ("reload", "sidebar", "find"):
+            matches = [idx for idx, ch in enumerate(left) if ch["slot"] == slot]
+            assert len(matches) == 1, f"expected exactly 1 standard slot {slot!r}, got {matches}"
+            idx = matches[0]
+            ch = left[idx]
+            assert ch["hasSvg"], f"standard slot {slot!r} missing SVG icon"
+            assert not ch["hasSpan"] and ch["text"] == "", f"standard slot {slot!r} must be icon-only, got {ch!r}"
+            assert ch["ariaLabel"] and ch["title"], f"standard slot {slot!r} missing aria-label or title: {ch!r}"
+            std_indices.append(idx)
+        assert std_indices == sorted(std_indices), f"standard slots out of order: {std_indices}"
+        assert std_indices[0] > 0 and left[std_indices[0] - 1]["isSep"], (
+            f"expected .tb-sep immediately before reload slot, got {left[:std_indices[0] + 1]}"
+        )
+        last_std_idx = std_indices[-1]
+    else:
+        last_std_idx = -1
+
+    if expect_secondary_ids:
+        sec_indices = []
+        for sid in expect_secondary_ids:
+            matches = [idx for idx, ch in enumerate(left) if ch["id"] == sid]
+            assert len(matches) == 1, f"expected secondary action #{sid} in left toolbar group, got {matches}"
+            sec_indices.append(matches[0])
+        assert sec_indices == sorted(sec_indices), f"secondary actions out of order: {sec_indices}"
+        if expect_standard_actions:
+            assert sec_indices[0] > last_std_idx, (
+                f"secondary actions must appear after standard slots: {sec_indices} vs {last_std_idx}"
+            )
+            assert left[sec_indices[0] - 1]["isSep"], (
+                f"expected .tb-sep immediately before secondary actions, got {left[last_std_idx:sec_indices[0] + 1]}"
+            )
+
+    right = info["rightChildren"]
+    theme_idx = next((idx for idx, ch in enumerate(right) if ch["id"] == "btn-theme"), -1)
+    pin_idx = next((idx for idx, ch in enumerate(right) if ch["id"] == "btn-pin"), -1)
+    assert theme_idx >= 0, "missing #btn-theme in right toolbar group"
+    assert pin_idx > theme_idx, "expected #btn-pin after #btn-theme in right toolbar group"
+    if expect_zoom:
+        zoom_idx = next((idx for idx, ch in enumerate(right) if ch["isZoom"]), -1)
+        assert zoom_idx >= 0, "missing .zoom-group in right toolbar group"
+        assert zoom_idx < theme_idx, "expected .zoom-group before #btn-theme in right toolbar group"
+
+    assert info["themeJustify"] == "center", f"expected #btn-theme justify-content: center, got {info['themeJustify']!r}"
+    assert info["themeWidth"] >= 83.5, f"expected #btn-theme width >= 83.5px, got {info['themeWidth']}"
+
+    if expect_zoom and info["zoomRight"] is not None:
+        baseline_right = float(info["zoomRight"])
+        for step in range(3):
+            page.click("#btn-theme")
+            page.wait_for_timeout(30)
+            cur_right = page.evaluate(
+                "() => { const z = document.querySelector('#toolbar .zoom-group'); return z ? z.getBoundingClientRect().right : null; }"
+            )
+            assert cur_right is not None, ".zoom-group disappeared after theme cycle"
+            drift = abs(float(cur_right) - baseline_right)
+            assert drift <= 1.0, f".zoom-group shifted by {drift:.2f}px on theme cycle step {step + 1}"
+
+
 # ---------------------------------------------------------------------------
 # Self-Test (stdlib only; runs in plain python3 -I)
 # ---------------------------------------------------------------------------
@@ -900,6 +1019,9 @@ def assert_forced_colors_and_reduced_motion(page: Any) -> None:
 
 def run_self_test() -> None:
     class SelfTests(unittest.TestCase):
+        def test_standard_toolbar_assertion_exported(self) -> None:
+            self.assertTrue(callable(assert_standard_toolbar))
+
         def test_canonical_constants(self) -> None:
             self.assertEqual(len(CANONICAL_66_LOCALES), 66)
             self.assertEqual(CANONICAL_66_LOCALES[0], "en-US")

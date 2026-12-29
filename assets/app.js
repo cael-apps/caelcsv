@@ -1591,21 +1591,8 @@
       onOpenMenu: openToolbarMenu,
       onCommands: () => openPalette(),
       onAbout: () => openAbout(),
-      quickActions: [
-        {
-          id: "btn-save",
-          label: state.dirty
-            ? tStr("caelcsv.toolbar.save_dirty", "● Save")
-            : tStr("caelcsv.toolbar.save", "Save"),
-          extraClass: state.dirty ? "tb-save-dirty" : "",
-          title: tStr("caelcsv.toolbar.save_title", "Save (Ctrl+S)"),
-          ariaLabel: state.dirty
-            ? tStr("caelcsv.toolbar.save_dirty_aria", "Save modified file")
-            : tStr("caelcsv.toolbar.save_aria", "Save file"),
-          disabled: !hasDoc || !state.editable || (!state.dirty && !state.isUntitled),
-          onClick: () => triggerSave(false),
-        },
-        {
+      standardActions: {
+        reload: {
           id: "btn-reload",
           icon: "reload",
           title: tStr("caelcsv.toolbar.reload_title", "Reload file (Ctrl+R / F5)"),
@@ -1613,10 +1600,9 @@
           disabled: !hasDoc || state.isUntitled,
           onClick: () => triggerReload(),
         },
-        {
+        sidebar: {
           id: "btn-profile-toggle",
           icon: "toc",
-          label: tStr("caelcsv.toolbar.profile", "Profile"),
           title: tStr("caelcsv.toolbar.profile_title", "Toggle Column Profile sidebar"),
           ariaLabel: tStr("caelcsv.menu.column_profile", "Column Profile"),
           ariaExpanded: state.profileOpen,
@@ -1625,10 +1611,9 @@
           disabled: !hasDoc,
           onClick: () => toggleProfilePanel(),
         },
-        {
+        find: {
           id: "btn-filter-toggle",
           icon: "search",
-          label: tStr("caelcsv.toolbar.filter", "Filter"),
           title: tStr("caelcsv.toolbar.filter_title", "Filter table (Ctrl+F)"),
           ariaLabel: tStr("caelcsv.a11y.filter_table", "Filter table"),
           ariaExpanded: filterOpen,
@@ -1636,7 +1621,7 @@
           active: filterOpen,
           onClick: () => toggleFilterBar(),
         },
-      ],
+      },
       rightControls: buildDocRightControls(),
       zoom: {
         percent: getZoomPercent(),
@@ -3343,7 +3328,7 @@
   function openAbout() {
     CaelUI.openAboutModal({
       name: BOOT.appName || "CaelCSV",
-      version: BOOT.version || "0.5.0",
+      version: BOOT.version || "0.6.0",
       description: tStr(
         "caelcsv.app.description",
         BOOT.description ||
@@ -3526,7 +3511,7 @@
         mode: "commands",
         badge: cmdBadge,
         title: tStr("caelcsv.palette.cmd_about", "About CaelCSV"),
-        sub: `v${BOOT.version || "0.5.0"}`,
+        sub: `v${BOOT.version || "0.6.0"}`,
         run: () => openAbout(),
       },
       {
