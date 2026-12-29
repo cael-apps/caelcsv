@@ -176,11 +176,11 @@ fn main() {
         return;
     }
 
-    let pkg_ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.2.2".to_string());
+    let pkg_ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.6.0".to_string());
     let core_ver = pkg_ver.split('-').next().unwrap_or(&pkg_ver);
     let mut ver_parts = core_ver.split('.');
     let maj: u16 = ver_parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let min: u16 = ver_parts.next().and_then(|s| s.parse().ok()).unwrap_or(2);
+    let min: u16 = ver_parts.next().and_then(|s| s.parse().ok()).unwrap_or(6);
     let pat: u16 = ver_parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
     let rc_ver = format!("{maj},{min},{pat},0");
 
