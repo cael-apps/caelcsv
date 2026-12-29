@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   sync:
-    uses: cael-apps/.github/.github/workflows/sync-cael-kit.yml@main
+    uses: cael-apps/.github/.github/workflows/sync-cael-kit.yml@v1
     with:
       tag: ${{ github.event.client_payload.tag || inputs.tag }}
     secrets: inherit

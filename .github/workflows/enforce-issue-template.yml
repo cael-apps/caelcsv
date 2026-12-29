@@ -9,4 +9,4 @@ permissions:
 
 jobs:
   enforce:
-    uses: cael-apps/.github/.github/workflows/enforce-issue-template.yml@main
+    uses: cael-apps/.github/.github/workflows/enforce-issue-template.yml@v1

@@ -16,7 +16,7 @@ jobs:
   check-and-test:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Verify Tier 1 baseline files and icon assets
         shell: pwsh
@@ -86,19 +86,19 @@ jobs:
 
       - name: Setup MSVC environment
         if: hashFiles('Cargo.toml') != ''
-        uses: TheMrMilchmann/setup-msvc-dev@v4
+        uses: TheMrMilchmann/setup-msvc-dev@b01428496a7be6ea8716337c299ffccc9fadc0c8 # v4
         with:
           arch: x64
 
       - name: Install Rust toolchain
         if: hashFiles('Cargo.toml') != ''
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
 
       - name: Cargo cache
         if: hashFiles('Cargo.toml') != ''
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Check formatting
         if: hashFiles('Cargo.toml') != ''
@@ -124,7 +124,7 @@ jobs:
 
       - name: Setup Biome
         if: steps.frontend.outputs.has_targets == 'true'
-        uses: biomejs/setup-biome@v2
+        uses: biomejs/setup-biome@77af1e9ce0cc32955e83b0c3e30c28ae3b81cab7 # v2
         with:
           version: "2.6.12"
 
@@ -160,7 +160,7 @@ jobs:
   check-and-test-linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Verify Tier 1 baseline files and icon assets
         run: |
@@ -200,13 +200,13 @@ jobs:
 
       - name: Install Rust toolchain
         if: steps.cargo.outputs.exists == 'true'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
 
       - name: Cargo cache
         if: steps.cargo.outputs.exists == 'true'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Check formatting
         if: steps.cargo.outputs.exists == 'true'
@@ -232,7 +232,7 @@ jobs:
   security-audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Check for Cargo.lock
         id: lock
@@ -246,7 +246,7 @@ jobs:
 
       - name: Install cargo-audit
         if: steps.lock.outputs.exists == 'true'
-        uses: taiki-e/install-action@cargo-audit
+        uses: taiki-e/install-action@edc6a24caf240573ed90b7f0452bb9766e0060f2 # cargo-audit
 
       - name: Run RustSec audit
         if: steps.lock.outputs.exists == 'true'
