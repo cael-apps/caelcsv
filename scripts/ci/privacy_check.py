@@ -524,8 +524,8 @@ def _git_init_and_commit(repo: Path, msg: str, email: str = "1+tester@users.nore
 
 def run_self_test(pattern_path: Path) -> None:
     patterns = load_patterns(pattern_path)
-    secret_word = "zxqv" + "canary" + "token"
-    denylist = [secret_word]
+    canary_term = "zxqv" + "canary" + "marker"
+    denylist = [canary_term]
 
     # 1. Missing/empty denylist fails closed
     for bad_env in ({}, {"PRIVACY_DENYLIST": ""}, {"PRIVACY_DENYLIST": "  # comment only\n\n"}):
@@ -594,67 +594,67 @@ def run_self_test(pattern_path: Path) -> None:
         assert any("example.cfg" in f and "[generic]" in f for f in altered_findings), altered_findings
 
         # Allowlist must NEVER allow a PRIVACY_DENYLIST word
-        secret_line = "val=" + secret_word
-        (repo / "secret.txt").write_text(secret_line + "\n", encoding="utf-8")
-        secret_allow = [
+        canary_line = "val=" + canary_term
+        (repo / "canary.txt").write_text(canary_line + "\n", encoding="utf-8")
+        canary_allow = [
             {
-                "path": "secret.txt",
-                "line_sha256": hashlib.sha256(secret_line.strip().encode("utf-8")).hexdigest(),
+                "path": "canary.txt",
+                "line_sha256": hashlib.sha256(canary_line.strip().encode("utf-8")).hexdigest(),
                 "reason": "should not bypass denylist",
             }
         ]
-        _git_init_and_commit(repo, "Add secret file")
-        sec_findings = scan_repository(repo, denylist, patterns, secret_allow)
-        assert any("secret.txt" in f and "[denylist]" in f for f in sec_findings), sec_findings
-        assert all(secret_word not in f.lower() for f in sec_findings)
+        _git_init_and_commit(repo, "Add canary file")
+        canary_findings = scan_repository(repo, denylist, patterns, canary_allow)
+        assert any("canary.txt" in f and "[denylist]" in f for f in canary_findings), canary_findings
+        assert all(canary_term not in f.lower() for f in canary_findings)
 
-        # Secret in filename
-        bad_name = f"doc-{secret_word}.txt"
+        # Canary in filename
+        bad_name = f"doc-{canary_term}.txt"
         (repo / bad_name).write_text("ok\n", encoding="utf-8")
         _git_init_and_commit(repo, "Add bad filename")
 
-        # Secret in PNG tEXt and zTXt chunks
-        (repo / "t.png").write_bytes(_make_png_with_chunk(b"tEXt", b"Comment\x00" + secret_word.encode("ascii")))
-        zpayload = b"Comment\x00\x00" + zlib.compress(secret_word.encode("ascii"))
+        # Canary in PNG tEXt and zTXt chunks
+        (repo / "t.png").write_bytes(_make_png_with_chunk(b"tEXt", b"Comment\x00" + canary_term.encode("ascii")))
+        zpayload = b"Comment\x00\x00" + zlib.compress(canary_term.encode("ascii"))
         (repo / "z.png").write_bytes(_make_png_with_chunk(b"zTXt", zpayload))
         _git_init_and_commit(repo, "Add images")
 
-        # Secret in commit message and disallowed email
+        # Canary in commit message and disallowed email
         disallowed_email = "alice@" + "example.org"
         (repo / "note.txt").write_text("hi\n", encoding="utf-8")
-        _git_init_and_commit(repo, f"Leak {secret_word}", email=disallowed_email)
+        _git_init_and_commit(repo, f"Leak {canary_term}", email=disallowed_email)
 
-        # Secret in annotated tag message
+        # Canary in annotated tag message
         tag_env = dict(os.environ)
         tag_env["GIT_COMMITTER_NAME"] = "tester"
         tag_env["GIT_COMMITTER_EMAIL"] = "1+tester@users.noreply.github.com"
         subprocess.run(
-            ["git", "-C", str(repo), "tag", "-a", "v0.0.1", "-m", f"Tag {secret_word}"],
+            ["git", "-C", str(repo), "tag", "-a", "v0.0.1", "-m", f"Tag {canary_term}"],
             check=True,
             env=tag_env,
         )
 
-        all_findings = scan_repository(repo, denylist, patterns, secret_allow)
+        all_findings = scan_repository(repo, denylist, patterns, canary_allow)
         joined = "\n".join(all_findings)
         assert "image-metadata: t.png (tEXt) [denylist]" in joined, joined
         assert "image-metadata: z.png (zTXt) [denylist]" in joined, joined
         assert "message [denylist]" in joined, joined
         assert "disallowed author email" in joined, joined
         assert "tag v0.0.1: message [denylist]" in joined, joined
-        assert secret_word not in joined.lower(), "Secret word leaked in findings output"
+        assert canary_term not in joined.lower(), "Canary term leaked in findings output"
         assert disallowed_email not in joined.lower(), "Email leaked in findings output"
 
-    # 5. Secret in root commit added line caught after deletion
+    # 5. Canary in root commit added line caught after deletion
     with tempfile.TemporaryDirectory() as td:
         repo = Path(td)
         subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, stdout=subprocess.DEVNULL)
-        (repo / "first.txt").write_text(secret_word + "\n", encoding="utf-8")
+        (repo / "first.txt").write_text(canary_term + "\n", encoding="utf-8")
         _git_init_and_commit(repo, "Root commit")
         (repo / "first.txt").unlink()
-        _git_init_and_commit(repo, "Remove secret")
+        _git_init_and_commit(repo, "Remove canary")
         root_findings = scan_repository(repo, denylist, patterns, [])
         assert any("file first.txt: added line [denylist]" in f for f in root_findings), root_findings
-        assert all(secret_word not in f.lower() for f in root_findings)
+        assert all(canary_term not in f.lower() for f in root_findings)
 
     print("privacy_check.py self-test: PASS")
 
