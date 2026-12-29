@@ -501,7 +501,12 @@ impl AppState {
         let system_dark = windows_assoc::is_system_dark_mode();
         let eff_theme = effective_theme_str(self.cfg.theme_mode, system_dark);
         let theme_catalog = themes::load_themes(&APP_META);
-        let theme_css = themes::resolve_theme_css(&APP_META, &self.cfg.color_theme);
+        let theme_css = themes::render_theme_style_payload(
+            &APP_META,
+            &self.cfg.color_theme,
+            &self.cfg.accent_light,
+            &self.cfg.accent_dark,
+        );
         self.emit(
             webview,
             "config_changed",
@@ -509,6 +514,8 @@ impl AppState {
                 "effectiveTheme": eff_theme,
                 "themeMode": self.cfg.theme_mode_str(),
                 "colorTheme": self.cfg.color_theme,
+                "accentLight": self.cfg.accent_light,
+                "accentDark": self.cfg.accent_dark,
                 "uiFont": self.cfg.ui_font,
                 "monoFont": self.cfg.mono_font,
                 "themeCss": theme_css,
@@ -1688,6 +1695,22 @@ impl AppState {
                             appearance_changed = true;
                         }
                     }
+                    "accentLight" => {
+                        if let Some(s) = value.as_str() {
+                            let val = themes::sanitize_accent_pref(s);
+                            self.cfg.accent_light = val.clone();
+                            self.cfg_writer.schedule(move |c| c.accent_light = val);
+                            appearance_changed = true;
+                        }
+                    }
+                    "accentDark" => {
+                        if let Some(s) = value.as_str() {
+                            let val = themes::sanitize_accent_pref(s);
+                            self.cfg.accent_dark = val.clone();
+                            self.cfg_writer.schedule(move |c| c.accent_dark = val);
+                            appearance_changed = true;
+                        }
+                    }
                     "uiFont" => {
                         if let Some(s) = value.as_str() {
                             let font = sanitize_font_pref(s);
@@ -1906,8 +1929,12 @@ impl AppState {
             IncomingMessage::ReloadThemes => {
                 themes::invalidate_themes_cache();
                 let theme_catalog = themes::load_themes(&APP_META);
-                let theme_css = themes::resolve_theme_css(&APP_META, &self.cfg.color_theme);
-                let custom_css = themes::load_custom_css(&APP_META);
+                let theme_css = themes::render_theme_style_payload(
+                    &APP_META,
+                    &self.cfg.color_theme,
+                    &self.cfg.accent_light,
+                    &self.cfg.accent_dark,
+                );
                 self.apply_appearance(window, webview);
                 self.emit(
                     webview,
@@ -1916,7 +1943,6 @@ impl AppState {
                         "themes": theme_catalog.themes,
                         "themeWarnings": theme_catalog.warnings,
                         "themeCss": theme_css,
-                        "customCss": custom_css,
                     }),
                 );
                 let toast_msg = self.localizer.t("common.prefs.theme.reloaded");

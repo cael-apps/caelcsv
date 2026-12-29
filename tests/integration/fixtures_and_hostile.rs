@@ -182,13 +182,149 @@ fn test_fixture_bidi_and_xss_neutralization() {
         &localizer,
     );
     assert!(!html.contains("<img src=x onerror=alert(1)>"));
-    // Both <style> blocks stay intact (no unescaped </style breakout).
-    assert_eq!(html.to_ascii_lowercase().matches("</style").count(), 2);
+    // The unified <style id="cael-theme-style"> block stays intact (no unescaped </style breakout).
+    assert_eq!(html.to_ascii_lowercase().matches("</style").count(), 1);
     let after_theme_style = html.split("</style>").nth(1).unwrap();
     assert!(!after_theme_style.contains("<script>alert(1)</script>"));
     let after_head = html.split("</head>").nth(1).unwrap();
     assert!(!after_head.contains("<script>alert(1)</script>"));
     assert!(html.contains(&format!("script-src 'nonce-{nonce}';")));
+}
+
+#[test]
+fn test_accent_overrides_order_omission_and_hostile_inputs() {
+    let nonce = generate_nonce();
+    let csp = build_csp(&CspOptions {
+        nonce: &nonce,
+        app_origin: "http://caelcsv.localhost",
+        extra_img_origins: &[],
+        allow_remote_https_images: false,
+        allow_data_images: true,
+        allow_unsafe_inline_styles: true,
+    });
+    let empty = BTreeMap::new();
+    let (localizer, _) = build_localizer(
+        "en-US",
+        "en-US",
+        BUILTIN_APP_LOCALES,
+        BUILTIN_COMMON_LOCALES,
+        &empty,
+        &empty,
+    );
+
+    // 1. Default accents omit the override block.
+    let default_boot = serde_json::json!({
+        "config": {
+            "accentLight": "default",
+            "accentDark": "default",
+        }
+    });
+    let default_html = build_index_html_with_css(
+        &nonce,
+        &csp,
+        r#"lang="en" data-theme="light""#,
+        "/* theme-marker */",
+        "/* custom-marker */",
+        &default_boot,
+        &localizer,
+    );
+    assert!(default_html.contains(r#"<style id="cael-theme-style">"#));
+    assert!(!default_html.contains("/* accent overrides */"));
+    assert!(default_html.contains("/* theme-marker */"));
+    assert!(default_html.contains("/* custom-marker */"));
+
+    // 2. Configured accents sit strictly between theme CSS and custom.css.
+    let accent_boot = serde_json::json!({
+        "config": {
+            "accentLight": "emerald",
+            "accentDark": "#F5B83D",
+        }
+    });
+    let accent_html = build_index_html_with_css(
+        &nonce,
+        &csp,
+        r#"lang="en" data-theme="dark""#,
+        "/* theme-marker */",
+        "/* custom-marker */",
+        &accent_boot,
+        &localizer,
+    );
+    let theme_pos = accent_html.find("/* theme-marker */").unwrap();
+    let accent_pos = accent_html.find("/* accent overrides */").unwrap();
+    let custom_pos = accent_html.find("/* custom-marker */").unwrap();
+    assert!(
+        theme_pos < accent_pos && accent_pos < custom_pos,
+        "expected theme ({theme_pos}) < accent ({accent_pos}) < custom ({custom_pos})"
+    );
+    assert!(accent_html.contains("--accent: #0d7a52;"));
+    assert!(accent_html.contains("--accent: #f5b83d;"));
+    assert!(accent_html.contains("--accent-fg: #000000;"));
+
+    // 3. Hostile accent payloads are neutralized (omitted from style block, no breakout).
+    let hostile_boot = serde_json::json!({
+        "config": {
+            "accentLight": "</style><script>alert(1)</script>",
+            "accentDark": "rgb(1,2,3); background:url(x)",
+        }
+    });
+    let hostile_html = build_index_html_with_css(
+        &nonce,
+        &csp,
+        r#"lang="en" data-theme="dark""#,
+        "/* theme-marker */",
+        "/* custom-marker */",
+        &hostile_boot,
+        &localizer,
+    );
+    assert!(!hostile_html.contains("/* accent overrides */"));
+    assert_eq!(
+        hostile_html.to_ascii_lowercase().matches("</style").count(),
+        1
+    );
+    let style_start = hostile_html
+        .find(r#"<style id="cael-theme-style">"#)
+        .expect("missing cael-theme-style");
+    let style_end = hostile_html[style_start..]
+        .find("</style>")
+        .expect("missing closing style");
+    let style_block = &hostile_html[style_start..style_start + style_end];
+    assert!(!style_block.contains("background:url(x)"));
+    assert!(!style_block.contains("<script"));
+    assert!(!hostile_html.contains("<script>alert(1)</script>"));
+
+    // 4. build_index_html sanitizes even an unclamped CaelCsvConfig before serializing __BOOT__.
+    let unclamped_cfg = CaelCsvConfig {
+        accent_light: "</style><script>alert(1)</script>".to_string(),
+        accent_dark: "rgb(1,2,3); background:url(x)".to_string(),
+        ..Default::default()
+    };
+    let empty_user_fonts = cael_core::fonts::UserFontsPayload::default();
+    let full_hostile_html = build_index_html(&HtmlShellParams {
+        cfg: &unclamped_cfg,
+        system_dark: true,
+        version: APP_VERSION,
+        themes: &[],
+        theme_warnings: &[],
+        is_registered: false,
+        initial_error: None,
+        localizer: &localizer,
+        i18n: &build_boot_payload(
+            &APP_META,
+            "en-US",
+            "en-US",
+            BUILTIN_APP_LOCALES,
+            BUILTIN_COMMON_LOCALES,
+            &empty,
+            &empty,
+            Vec::new(),
+        ),
+        user_fonts: &empty_user_fonts,
+    });
+    assert!(!full_hostile_html.contains("/* accent overrides */"));
+    assert!(!full_hostile_html.contains("background:url(x)"));
+    assert!(!full_hostile_html.contains("<script>alert(1)</script>"));
+    assert!(full_hostile_html.contains(r#""accentLight":"default""#));
+    assert!(full_hostile_html.contains(r#""accentDark":"default""#));
 }
 
 #[test]

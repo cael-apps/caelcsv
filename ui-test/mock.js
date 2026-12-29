@@ -12,6 +12,8 @@
     config: {
       themeMode: "system",
       colorTheme: "default",
+      accentLight: "default",
+      accentDark: "default",
       uiFont: "default",
       monoFont: "default",
       boostContrast: false,
@@ -46,6 +48,18 @@
     return found && typeof found.css === "string" ? found.css : "";
   }
 
+  function styleCssFor(id) {
+    let css = themeCssFor(id);
+    const accentCss = window.CaelUI?.renderAccentOverrideCss?.(
+      M.config.accentLight,
+      M.config.accentDark,
+    );
+    if (accentCss) {
+      css += `\n/* accent overrides */\n${accentCss}`;
+    }
+    return css;
+  }
+
   function effectiveTheme() {
     if (M.config.themeMode === "dark") return "dark";
     if (M.config.themeMode === "light") return "light";
@@ -56,7 +70,7 @@
     emit("config_changed", {
       ...M.config,
       effectiveTheme: effectiveTheme(),
-      themeCss: themeCssFor(M.config.colorTheme),
+      themeCss: styleCssFor(M.config.colorTheme),
       isRegistered: false,
       themes: M.themes.map((t) => ({ ...t })),
       themeWarnings: M.themeWarnings.map((w) => ({ ...w })),
@@ -189,8 +203,7 @@
           emit("themes_reloaded", {
             themes: M.themes.map((t) => ({ ...t })),
             themeWarnings: M.themeWarnings.map((w) => ({ ...w })),
-            themeCss: themeCssFor(M.config.colorTheme),
-            customCss: "",
+            themeCss: styleCssFor(M.config.colorTheme),
           });
           break;
         }
@@ -205,7 +218,7 @@
         case "check_updates": {
           emit("update_result", {
             status: "up_to_date",
-            message: "You are up to date (v0.4.0).",
+            message: "You are up to date (v0.5.0).",
             retry_after_secs: 30,
           });
           break;

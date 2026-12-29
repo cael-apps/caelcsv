@@ -88,7 +88,7 @@
     busyKind: null,
     busyName: "",
     busyLabel: "",
-    config: Object.assign({}, BOOT.config || {}),
+    config: Object.assign({ accentLight: "default", accentDark: "default" }, BOOT.config || {}),
     themes: Array.isArray(BOOT.themes) ? BOOT.themes : [],
     themeWarnings: Array.isArray(BOOT.themeWarnings) ? BOOT.themeWarnings : [],
     recentFiles: Array.isArray(BOOT.recentFiles) ? BOOT.recentFiles : [],
@@ -98,6 +98,7 @@
     userFonts: BOOT.userFonts || { generation: 0, families: [], faces: [], warnings: [] },
     activeFontPrefsApi: null,
     activeThemeActionsApi: null,
+    activeAccentPrefsApi: null,
   };
 
   function getSelectionBounds() {
@@ -1053,9 +1054,15 @@
       `${Math.max(24, Math.round(BASE_HEADER_HEIGHT * scale))}px`,
     );
     if (typeof cfg.themeCss === "string") {
-      const styleEl = el("cael-theme-css");
+      const styleEl = el("cael-theme-style");
       if (styleEl) styleEl.textContent = cfg.themeCss;
+      CaelUI.clearAccentPreviewCss?.();
     }
+    state.activeAccentPrefsApi?.sync({
+      accentLight: cfg.accentLight || "default",
+      accentDark: cfg.accentDark || "default",
+      effectiveTheme: cfg.effectiveTheme,
+    });
     CaelUI.applyFontPreferences({
       uiFont: cfg.uiFont || "default",
       monoFont: cfg.monoFont || "default",
@@ -1838,9 +1845,7 @@
     }
     if (caption) {
       caption.textContent = tStr("caelcsv.table.caption", "{name} — {rows}, {columns}", {
-        name:
-          state.summary.display_name ||
-          tStr("caelcsv.a11y.table_caption_default", "CSV Table"),
+        name: state.summary.display_name || tStr("caelcsv.a11y.table_caption_default", "CSV Table"),
         rows: tStr("caelcsv.count.rows", "{count} rows", {
           count: Number(state.totalView) || 0,
         }),
@@ -2308,14 +2313,10 @@
     if (coordEl) {
       coordEl.textContent = "";
       const coordSpan = document.createElement("span");
-      appendTemplateWithNodes(
-        coordSpan,
-        tStr("caelcsv.inspector.coord", "Row {row} · {column}"),
-        {
-          row: formatNumber(rowNum),
-          column: hasRawColHeader ? createLtrBdi(colName) : colName,
-        },
-      );
+      appendTemplateWithNodes(coordSpan, tStr("caelcsv.inspector.coord", "Row {row} · {column}"), {
+        row: formatNumber(rowNum),
+        column: hasRawColHeader ? createLtrBdi(colName) : colName,
+      });
       const bounds = getSelectionBounds();
       if (bounds && (bounds.r1 > bounds.r0 || bounds.c1 > bounds.c0)) {
         const rSpan = bounds.r1 - bounds.r0 + 1;
@@ -3034,6 +3035,19 @@
             themeRow.appendChild(themeSel);
             panel.appendChild(themeRow);
 
+            state.activeAccentPrefsApi = CaelUI.buildAccentPrefsSection({
+              accentLight: state.config.accentLight || "default",
+              accentDark: state.config.accentDark || "default",
+              effectiveTheme:
+                document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light",
+              onChange: (mode, value) => {
+                const key = mode === "dark" ? "accentDark" : "accentLight";
+                state.config[key] = value;
+                ipcSend("set_config", { key, value });
+              },
+            });
+            panel.appendChild(state.activeAccentPrefsApi.element);
+
             state.activeThemeActionsApi = CaelUI.buildThemeActionsSection({
               deferReloadStatus: true,
               warnings: state.themeWarnings,
@@ -3320,6 +3334,8 @@
       onClose: () => {
         state.activeFontPrefsApi = null;
         state.activeThemeActionsApi = null;
+        state.activeAccentPrefsApi = null;
+        CaelUI.clearAccentPreviewCss?.();
       },
     });
   }
@@ -3327,7 +3343,7 @@
   function openAbout() {
     CaelUI.openAboutModal({
       name: BOOT.appName || "CaelCSV",
-      version: BOOT.version || "0.4.0",
+      version: BOOT.version || "0.5.0",
       description: tStr(
         "caelcsv.app.description",
         BOOT.description ||
@@ -3474,10 +3490,7 @@
       {
         mode: "commands",
         badge: cmdBadge,
-        title: tStr(
-          "caelcsv.menu.export_filtered_csv_safe",
-          "Export Filtered CSV (Formula-Safe)…",
-        ),
+        title: tStr("caelcsv.menu.export_filtered_csv_safe", "Export Filtered CSV (Formula-Safe)…"),
         sub: subSafeExport,
         run: () => {
           if (state.summary) {
@@ -3498,10 +3511,7 @@
       {
         mode: "commands",
         badge: cmdBadge,
-        title: tStr(
-          "caelcsv.palette.cmd_cycle_theme",
-          "Cycle Theme Mode (System / Light / Dark)",
-        ),
+        title: tStr("caelcsv.palette.cmd_cycle_theme", "Cycle Theme Mode (System / Light / Dark)"),
         sub: "Ctrl+Shift+T",
         run: () => ipcSend("cycle_theme_mode"),
       },
@@ -3516,7 +3526,7 @@
         mode: "commands",
         badge: cmdBadge,
         title: tStr("caelcsv.palette.cmd_about", "About CaelCSV"),
-        sub: `v${BOOT.version || "0.4.0"}`,
+        sub: `v${BOOT.version || "0.5.0"}`,
         run: () => openAbout(),
       },
       {
@@ -3902,12 +3912,9 @@
         if (Array.isArray(p.themes)) state.themes = p.themes;
         if (Array.isArray(p.themeWarnings)) state.themeWarnings = p.themeWarnings;
         if (typeof p.themeCss === "string") {
-          const styleEl = el("cael-theme-css");
+          const styleEl = el("cael-theme-style");
           if (styleEl) styleEl.textContent = p.themeCss;
-        }
-        if (typeof p.customCss === "string") {
-          const customEl = el("cael-custom-css");
-          if (customEl) customEl.textContent = p.customCss;
+          CaelUI.clearAccentPreviewCss?.();
         }
         const themeSel = el("pref-color-theme");
         if (themeSel) {

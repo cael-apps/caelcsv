@@ -3,7 +3,8 @@ use crate::APP_META;
 use cael_core::fonts::UserFontsPayload;
 use cael_core::i18n::{strip_unsafe_bidi_controls, I18nBootPayload, Localizer};
 use cael_core::themes::{
-    load_custom_css, neutralize_style_close, resolve_theme_css, ThemeInfo, ThemeWarning,
+    load_custom_css, neutralize_style_close, render_accent_override_css, resolve_theme_css,
+    sanitize_accent_pref, ThemeInfo, ThemeWarning, ACCENT_VALUE_DEFAULT,
 };
 use cael_core::util::{escape_html_text, strip_bidi_controls};
 use cael_shell::appearance::effective_theme_str;
@@ -79,6 +80,8 @@ pub fn build_index_html(params: &HtmlShellParams<'_>) -> String {
         "config": {
             "themeMode": params.cfg.theme_mode_str(),
             "colorTheme": params.cfg.color_theme,
+            "accentLight": sanitize_accent_pref(&params.cfg.accent_light),
+            "accentDark": sanitize_accent_pref(&params.cfg.accent_dark),
             "uiFont": params.cfg.ui_font,
             "monoFont": params.cfg.mono_font,
             "boostContrast": params.cfg.boost_contrast,
@@ -122,7 +125,27 @@ pub fn build_index_html_with_css(
     localizer: &Localizer,
 ) -> String {
     let safe_theme_css = neutralize_style_close(theme_css);
+    let accent_light = boot_payload
+        .get("config")
+        .and_then(|c| c.get("accentLight"))
+        .and_then(Value::as_str)
+        .unwrap_or(ACCENT_VALUE_DEFAULT);
+    let accent_dark = boot_payload
+        .get("config")
+        .and_then(|c| c.get("accentDark"))
+        .and_then(Value::as_str)
+        .unwrap_or(ACCENT_VALUE_DEFAULT);
+    let accent_css = render_accent_override_css(accent_light, accent_dark);
     let safe_custom_css = neutralize_style_close(custom_css);
+    let mut style_css = safe_theme_css;
+    if !accent_css.is_empty() {
+        style_css.push_str("\n/* accent overrides */\n");
+        style_css.push_str(&accent_css);
+    }
+    if !safe_custom_css.trim().is_empty() {
+        style_css.push_str("\n/* custom.css */\n");
+        style_css.push_str(&safe_custom_css);
+    }
     let safe_boot = safe_json_for_script_tag(boot_payload);
 
     let skip_label = strip_unsafe_bidi_controls(localizer.t("caelcsv.a11y.skip_to_table"));
@@ -202,8 +225,7 @@ pub fn build_index_html_with_css(
   <link rel="stylesheet" href="/cael/base-tokens.css">
   <link rel="stylesheet" href="/cael/chrome.css">
   <link rel="stylesheet" href="/app.css">
-  <style id="cael-theme-css">{safe_theme_css}</style>
-  <style id="cael-custom-css">{safe_custom_css}</style>
+  <style id="cael-theme-style">{style_css}</style>
   <script nonce="{nonce}">window.__BOOT__={safe_boot};</script>
 </head>
 <body>
