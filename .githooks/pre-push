@@ -1,0 +1,38 @@
+#!/usr/bin/env sh
+set -eu
+
+# Pure Python build-cache tidy on push — never invokes cargo from Git Bash.
+is_release=0
+while read -r local_ref _local_oid remote_ref _remote_oid; do
+  case "${local_ref}:${remote_ref}" in
+    refs/tags/v*:*|*:refs/tags/v*)
+      is_release=1
+      ;;
+  esac
+done
+
+if [ ! -f "target/CACHEDIR.TAG" ] || [ ! -f "scripts/tidy_builds.py" ]; then
+  exit 0
+fi
+
+# Probe interpreters so Windows Store python3.exe stub aliases are skipped.
+py=""
+if command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1; then
+  py="python"
+elif command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
+  py="python3"
+elif command -v py >/dev/null 2>&1 && py -3 -c "import sys" >/dev/null 2>&1; then
+  py="py -3"
+else
+  exit 0
+fi
+
+if [ "$is_release" -eq 1 ]; then
+  echo "[pre-push] Release tag push detected; tidying dev and release intermediates..."
+  # shellcheck disable=SC2086
+  $py -I scripts/tidy_builds.py --release || true
+else
+  echo "[pre-push] Tidying stale Cargo build artifacts..."
+  # shellcheck disable=SC2086
+  $py -I scripts/tidy_builds.py || true
+fi

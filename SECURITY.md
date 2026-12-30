@@ -4,7 +4,7 @@
 
 | Version | Supported |
 | --- | --- |
-| Unreleased (Wave 0 / 0.1.x) | Yes |
+| Latest release | Yes |
 
 ## Reporting a Vulnerability
 
