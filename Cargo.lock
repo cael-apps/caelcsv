@@ -108,8 +108,8 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cael-core"
-version = "0.10.0"
-source = "git+https://github.com/cael-apps/cael-kit?tag=v0.10.0#57bd429ce53a818228b5e020e6141215b0c1ec73"
+version = "0.11.0"
+source = "git+https://github.com/cael-apps/cael-kit?tag=v0.11.0#0326732f37aba0670425d23b06969a4d2b0078e5"
 dependencies = [
  "cael-i18n",
  "dirs",
@@ -124,8 +124,8 @@ dependencies = [
 
 [[package]]
 name = "cael-i18n"
-version = "0.10.0"
-source = "git+https://github.com/cael-apps/cael-kit?tag=v0.10.0#57bd429ce53a818228b5e020e6141215b0c1ec73"
+version = "0.11.0"
+source = "git+https://github.com/cael-apps/cael-kit?tag=v0.11.0#0326732f37aba0670425d23b06969a4d2b0078e5"
 dependencies = [
  "flate2",
  "serde",
@@ -134,8 +134,8 @@ dependencies = [
 
 [[package]]
 name = "cael-shell"
-version = "0.10.0"
-source = "git+https://github.com/cael-apps/cael-kit?tag=v0.10.0#57bd429ce53a818228b5e020e6141215b0c1ec73"
+version = "0.11.0"
+source = "git+https://github.com/cael-apps/cael-kit?tag=v0.11.0#0326732f37aba0670425d23b06969a4d2b0078e5"
 dependencies = [
  "base64",
  "cael-core",
@@ -153,8 +153,8 @@ dependencies = [
 
 [[package]]
 name = "cael-ui"
-version = "0.10.0"
-source = "git+https://github.com/cael-apps/cael-kit?tag=v0.10.0#57bd429ce53a818228b5e020e6141215b0c1ec73"
+version = "0.11.0"
+source = "git+https://github.com/cael-apps/cael-kit?tag=v0.11.0#0326732f37aba0670425d23b06969a4d2b0078e5"
 
 [[package]]
 name = "caelcsv"
